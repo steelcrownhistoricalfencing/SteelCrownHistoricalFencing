@@ -48,6 +48,7 @@ extra_css:
   - stylesheets/extra.css
   - stylesheets/documents.css
   - stylesheets/documents-print.css
+  - stylesheets/events.css
 
 extra_javascript:
   - assets/js/traditions-interactive.js
