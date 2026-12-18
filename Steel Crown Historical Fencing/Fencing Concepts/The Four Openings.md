@@ -6,15 +6,15 @@ summary: How the body is divided into targets, and why that vocabulary matters f
 type: reference
 audience: mixed
 visibility: public
-version: "0.1"
-updated: 2026-11-17
+version: "0.2"
+updated: 2026-12-18
 authors:
   - Steel Crown
 ---
 
 # The Four Openings
 
-*Quattro Partimenti*
+*A modern coaching model of target quadrants*
 
 Every attack lands somewhere. Every defense covers something.
 
@@ -38,7 +38,7 @@ The body is divided into four quadrants by two lines: one horizontal at the wais
 
 **Lower left** — Below the waist, on your opponent's left side.
 
-Fiore explicitly numbers these in the Getty manuscript. The master figure in several plays calls out which opening is being taken or covered. This is not an abstraction imposed on the system — it is the system's own vocabulary.
+The four-quadrant model is a useful coaching vocabulary. It is not presented here as an explicitly numbered framework from Fiore's Getty manuscript.
 
 ---
 
@@ -66,9 +66,9 @@ Training to read openings means training to read them as they change, not just a
 
 ## Connection to the Fiore Curriculum
 
-In the plays section, the four openings appear constantly without being named explicitly.
+The Getty descriptions often name targets, including the arms, head, face and chest. Organizing these targets into four quadrants is our modern analysis.
 
-The Exchange of Thrusts takes the upper opening opposite to the incoming thrust. The Peasant's Blow exploits the opening created when the opponent's strike carries past center. The pommel strike in stretto targets the face — the upper opening — before the blade wraps to close behind the neck.
+The Exchange of Thrusts (26v-a) and Peasant's Blow (26r-a–b) give examples of responses to particular attacks. Compare the target choices in those captions rather than assuming a fixed quadrant for every application. Source: Fiore dei Liberi, *Fior di Battaglia*, MS Ludwig XV 13, ff. 23r, 26r, 26v; [Getty manuscript](https://www.getty.edu/art/collection/object/103RW1) and [four-witness concordance](https://www.wiktenauer.com/wiki/Fiore).
 
 Reading those plays through the lens of the four openings makes the logic visible. The plays are not a collection of tricks. They are a set of answers to specific opening-and-cover problems.
 

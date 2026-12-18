@@ -6,8 +6,8 @@ summary: What makes a position strong.
 type: reference
 audience: mixed
 visibility: public
-version: "0.1"
-updated: 2026-11-17
+version: "0.2"
+updated: 2026-12-18
 authors:
   - Steel Crown
 ---
@@ -32,7 +32,7 @@ When your blade is extended and your shoulder, hip, and foot are aligned to supp
 
 When your blade is extended but your elbow is bent outward, your shoulder is dropped, or your weight is on the wrong foot, force applied against your blade bypasses your skeleton and goes directly into your muscles. Muscles fatigue and fail. Structure holds.
 
-This is why Fiore's guards look the way they do. They are not aesthetic choices. Each guard positions the body so that the weapon is backed by weight and alignment. The guard is strong not because the fencer grips harder, but because the geometry makes it load-bearing.
+One modern way to examine Fiore's guard illustrations is as solutions involving body alignment and the weapon. The captions do not specify a universal load-bearing model.
 
 ---
 
@@ -44,7 +44,7 @@ You can have line without structure: blade aimed at the opponent, weight on the 
 
 You can have structure without a threatening line: weight forward, body aligned, blade pointed at the ground. The position is stable but not dangerous.
 
-What you want is both: a blade on a threatening line with your weight and alignment behind it. This is what Fiore's master figures demonstrate. The guard is positioned so that extending from it naturally produces both.
+What you want is both: a blade on a threatening line with your weight and alignment behind it. We use the master figures as a starting point for interpreting this relationship, rather than claiming that Fiore defines structure in modern biomechanical terms.
 
 ---
 
@@ -64,7 +64,7 @@ What you want is both: a blade on a threatening line with your weight and alignm
 
 The clearest test of structure is contact.
 
-In a static drill, almost any position looks reasonable. Under pressure — a partner pushing against your blade, applying a bind, or trying to displace your guard — structural weaknesses become immediately apparent. A guard that folds when pushed was never a guard; it was a shape.
+In a static drill, almost any position looks reasonable. Under pressure — a partner pushing against your blade, applying a bind, or trying to displace your guard — structural weaknesses become immediately apparent. Loss of balance or control during a cooperative drill can be useful feedback. A deliberate yield, however, may be appropriate.
 
 This is why pressure testing is part of learning any technique. The drill teaches the position. The pressure reveals whether the structure is present. If the position collapses, the feedback is not that the technique is wrong. It is that the structure is missing.
 
@@ -72,13 +72,9 @@ This is why pressure testing is part of learning any technique. The drill teache
 
 ## Connection to the Fiore Curriculum
 
-The three joint locks demonstrate structure most clearly from the receiving end.
+Fiore describes the Middle Iron Gate as strong and the point of Bicorno as centered (Getty ff. 24r-b and 24v-b). Interpreting their different positions through balance, alignment and movement is Steel Crown's coaching framework. The middle bind at f. 29r-a is documented, but joint manipulation is not an appropriate pressure-testing exercise for ordinary sword sparring.
 
-When the ligadura mezana is applied correctly, the structural failure is not in the arm being grabbed. It is in the elbow joint reaching its mechanical limit. No amount of grip strength or muscle tension overcomes a joint at its limit. The lock exploits a structural vulnerability.
-
-Conversely, the scholar who applies the lock must have structure behind the pressing motion. The lock fails when the scholar's own alignment breaks: arm without body weight, weight on the back foot, shoulder not supporting the press.
-
-The same principle applies in every largo exchange. A guard that holds when the opponent's blade makes contact is structurally sound. One that deflects or collapses is not, regardless of how correct it looked before contact was made.
+Source: Fiore dei Liberi, *Fior di Battaglia*, MS Ludwig XV 13, ff. 24r-b, 24v-b, 29r-a; [Getty manuscript](https://www.getty.edu/art/collection/object/103RW1) and [four-witness concordance](https://www.wiktenauer.com/wiki/Fiore).
 
 ---
 

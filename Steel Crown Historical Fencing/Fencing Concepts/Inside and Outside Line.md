@@ -6,8 +6,8 @@ summary: A reference on the relationship between the two weapons.
 type: reference
 audience: mixed
 visibility: public
-version: "0.1"
-updated: 2026-11-17
+version: "0.2"
+updated: 2026-12-18
 authors:
   - Steel Crown
 presentation:
@@ -82,16 +82,14 @@ The goal is not to be on the outside line once. It is to understand which line y
 
 **Gaining the outside line and then not committing.** A student steps offline, has a clear outside line, and then hesitates or reverts to a technique that works from the inside. The advantage evaporates because it was not used.
 
-**Confusing outside line with wide measure.** The outside line is about the angle of your weapon relative to theirs, not about how far away you are. You can be on the outside line at stretto distance. A disarm from Fiore's stretto section often requires being on the outside line of the weapon arm at extremely close range.
+**Confusing outside line with wide measure.** The outside line is about the angle of your weapon relative to theirs, not about how far away you are. You can be on the outside line at stretto distance. Close play can also involve an outside line; the relationship depends on the specific crossing and action.
 
 ---
 
 ## Connection to the Fiore Curriculum
 
-Every largo play in the Fiore curriculum involves a line decision.
+Fiore's wide plays include responses that move off the line of an incoming weapon: the Exchange of Thrusts (Getty f. 26v-a), Breaking the Thrust (26v-c) and the Peasant's Blow (26r-a). Their individual descriptions differ.
 
-Breaking the Thrust gains the outside line by stepping left while beating the blade to that side. The Peasant's Blow exits the inside line when the opponent's strike carries past center, leaving the Scholar on the effective outside of a now-committed attack.
+Inside and outside line are useful modern coaching terms for analyzing these situations. The source does not require every narrow-play lock to be applied from the outside or establish that all three named locks have the same sword entry. The middle bind is explicitly named at f. 29r-a; the lower and upper binds also appear in other weapon contexts.
 
-In stretto, the joint locks require an outside position on the weapon arm specifically. The Lower Bind, Middle Bind, and Upper Bind all fail if applied from the inside. The outside position is not a preference, it is a mechanical requirement.
-
-Reading the plays with this concept in mind makes the spatial logic of each technique clear.
+Source: Fiore dei Liberi, *Fior di Battaglia*, MS Ludwig XV 13, ff. 26r-a, 26v-a–c, 29r-a; [Getty manuscript](https://www.getty.edu/art/collection/object/103RW1) and [four-witness concordance](https://www.wiktenauer.com/wiki/Fiore).
