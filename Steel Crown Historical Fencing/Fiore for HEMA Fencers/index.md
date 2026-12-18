@@ -2,23 +2,29 @@
 
 [← Back to Materials](../Materials/index.md){ .md-button }
 
-<img src="../assets/fiore/guards/six-masters.jpg" alt="Six Masters of the Longsword" class="manuscript-img">
-<p class="manuscript-caption"><em>Getty MS Ludwig XV 13, folio 22r, c. 1409, "Six masters we are, and we dispute one to another; each does something that the others do not." J. Paul Getty Museum (Open Content)</em></p>
+<img src="../assets/fiore/guards/six-masters.jpg" alt="One of the six masters of the sword" class="manuscript-img">
+<p class="manuscript-caption"><em>Getty MS Ludwig XV 13, illustration from the six-masters series — J. Paul Getty Museum (Open Content).</em></p>
 
 *Author: Chris Mineweaser*
 
-An interpretation of the longsword system of Fiore dei Liberi for modern HEMA fencing practice. Drawn from the Getty Manuscript (c. 1409), this material covers guards, the seven blows, and tactical concepts, with commentary focused on competitive and practical application rather than strict historical reconstruction.
+An interpretation of the longsword system of Fiore dei Liberi for modern HEMA fencing practice, primarily based on the Getty manuscript and compared with other surviving witnesses.
 
----
+**Source correction — December 18, 2026:** Earlier versions included inaccurate or unverified passages presented as direct quotations. The affected descriptions have been replaced with cited summaries and modern coaching interpretations are identified separately. Readers should consult the indicated manuscript folios and editions for the original wording. Some interpretations still require instructor review.
 
 ## What's Inside
 
-**History** — Background on Fiore dei Liberi and the structure of his system, including the Segno and the four virtues.
+**History** — Fiore's life and the four virtues.
 
-**Glossary** — Italian terminology used throughout the curriculum, with definitions and context.
+**Glossary** — Historical terms alongside modern coaching vocabulary.
 
-**Guards** — All twelve guards of the longsword system, with mechanical description, bilateral variations, tactical purpose, and counters.
+**Guards** — The Getty's twelve guards, including its two Donna positions and Frontale/Corona as alternate names; the companion Corona page is retained for navigation.
 
-**Strikes** — The seven blows of the sword: the two fendente, two mezzani, two sottani, and the thrust.
+**Strikes** — The three paired cutting families and thrust, with source descriptions and modern practice considerations.
 
-**Plays** — Fiore's combat plays (*zoghi*) organized by game: Gioco Largo (wide play, measure, geometry) and Gioco Stretto (narrow play, joint locks, disarms, throws). Includes the Exchange of Thrusts, Breaking the Thrust, the Peasant's Blow, the three joint locks, disarms, and takedowns, with modern competitive application throughout.
+**Plays** — Wide and narrow sword play, with distinct cross-references for historical locks and safety boundaries for modern practice.
+
+
+## Sources
+
+- Fiore dei Liberi, *Fior di Battaglia*, Getty MS Ludwig XV 13, ff. 1r–2v, 22r–32r. [Digitized manuscript](https://www.getty.edu/art/collection/object/103RW1); [folio scan index](https://wiki.swordschool.com/wiki/Fiore%3A_The_Getty_Manuscript).
+- [Four-witness concordance, Wiktenauer](https://www.wiktenauer.com/wiki/Fiore), Michael Chidester (concordance and Italian transcriptions), Colin Hatcher (Getty translation), Michael Chidester (Morgan and Novati translations), Kendra Brown and Rebecca Garber (Paris transcription and translation). The four surviving manuscript witnesses are compared in the concordance. The text on this page is an editorial summary and modern coaching interpretation, not a verbatim translation.

@@ -1,9 +1,9 @@
 ﻿# Posta di Donna Destra
 
 <img src="../../../assets/fiore/guards/posta-di-donna-destra.jpg" alt="Posta di Donna Destra" class="manuscript-img">
-<p class="manuscript-caption"><em>Getty MS Ludwig XV 13, c. 1409 - J. Paul Getty Museum (Open Content)</em></p>
+<p class="manuscript-caption"><em>Getty MS Ludwig XV 13, f. 23v-b — J. Paul Getty Museum (Open Content)</em></p>
 <img src="../../../assets/fiore/guards/posta-di-donna-destra-pd.png" alt="Posta di Donna Destra" class="manuscript-img">
-<p class="manuscript-caption"><em>Flos Duellatorum (Pisani-Dossi MS), c. 1409 - Novati facsimile edition, 1902</em></p>
+<p class="manuscript-caption"><em>Pisani-Dossi witness, f. 18a-b — Francesco Novati facsimile (1902).</em></p>
 
 *The Woman’s Guard (Right Side)*  
 <<<<<<< HEAD
@@ -24,17 +24,14 @@ Fiore describes this guard as capable of both offense and defense. It can delive
 
 ## **Fiore’s Description**
 
-### **Getty Manuscript Text**
+<span id="getty-manuscript-text"></span>
+<span id="translation"></span>
 
-*"Posta di Donna son e di spada posso fare tuti li .vij. colpi e posso ben fare couerture de tuti colpi. E le altre prese rompo cum li gran colpi che posso fare. E de cambiare de punta io son presta e sempre lo pe de auanti se tore de uia e quello de dredo se mette per trauerso. E zerchadore serà descouerto e questo farà presto e certo."*
+### **Getty manuscript — source summary**
 
-### **Translation**
+Getty f. 23v-b describes all seven blows and the ability to cover them, powerful blows against other guards, and readiness to exchange thrusts with offline and transverse footwork. In the same witness, f. 23v-d describes the left Donna in terms of strong blows, cover, breaking thrusts and traversing into narrow play. These are summaries, not quotations.
 
-“I am the Woman's Guard and with the sword I can make all seven blows, and I can cover well from all blows. And I break the other guards with the great blows that I can make. And to exchange the thrust I am always ready. The foot which is in front steps off the line, and that which is behind passes across. And the opponent will be unprotected, and this will happen quickly and surely.”
-
-Fiore’s description highlights several defining characteristics of the guard. It can deliver every strike in the system, it provides strong defensive coverage, and its powerful cuts can break opposing guards. He also describes a specific stepping action used to defeat thrusts.
-
-These elements shape how the guard should be understood and practiced.
+The following sections contain Steel Crown's modern reconstruction and coaching ideas rather than a literal historical instruction. The corresponding left-side entry is called left Fenestra in the Pisani-Dossi and Paris witnesses.
 
 ---
 
@@ -42,7 +39,7 @@ These elements shape how the guard should be understood and practiced.
 
 *Donna* in medieval Italian means "noblewoman" or "lady", a figure of authority, composure, and command. The guard takes this name not from weakness or passivity, but from its elevated, composed posture and the authority it projects over the surrounding space.
 
-Fiore's guard names consistently describe both the shape of the position and its tactical character. Posta di Donna stands tall with the sword raised over the shoulder, presenting a figure that is fully prepared and capable of decisive action. Like a person of authority who does not need to shout to command attention, the guard threatens through readiness rather than through immediate contact.
+The name's tactical symbolism here is a modern interpretation, not an explanation given by Fiore. Posta di Donna stands tall with the sword raised over the shoulder, presenting a figure that is fully prepared and capable of decisive action. Like a person of authority who does not need to shout to command attention, the guard threatens through readiness rather than through immediate contact.
 
 The name also carries a structural implication: the guard is poised. Every element is coiled and composed before release. This is a guard that acts when it chooses to, not when provoked.
 
@@ -54,7 +51,7 @@ Posta di Donna Destra places the sword in a deep chamber behind the right should
 
 ### **Body Position**
 
-The left shoulder faces the opponent, presenting a slightly turned stance. The weight may be placed forward or back depending on tactical needs; both variations appear in the historical manuscripts.
+The left shoulder faces the opponent, presenting a slightly turned stance. Weight placement can vary with tactical needs in modern practice; the illustrations do not provide a precise weight distribution.
 
 The sword is chambered over the right shoulder with the blade wound back so the point aims toward the left knee. The point may angle downward.
 
@@ -70,15 +67,15 @@ The pommel should sit near the rear side of the head. Keeping the hands high pre
 
 ## **Left-Side Variation: Posta di Donna Sinestra**
 
-Posta di Donna Sinestra mirrors the right-side guard completely. Every principle Fiore describes applies equally from the left: all seven blows are available, defensive covers are strong, and the offline step to defeat a thrust works in reverse.
+The following is a bilateral training interpretation. Getty f. 23v-d gives the left Donna its own description; it is not a word-for-word mirrored copy of the right guard.
 
 ### **What Changes**
 
 The orientation of the body reverses. The **right** shoulder now faces the opponent. The sword is chambered over the **left** shoulder, with the blade wound back so the point aims toward the right knee.
 
-The hands are held high near the left shoulder. The left hand grips normally near the cross; the right hand supports the pommel.
+The hands are held high near the left shoulder. The illustrated hand order should be compared to the manuscript; exact grip and mirrored mechanics are reconstruction choices.
 
-When the Fendente is launched from this position, the forward step is with the **left** foot, and the cut travels diagonally from left shoulder to the opponent's right side. The offline step described in Fiore's verse moves to the right rather than the left.
+When the Fendente is launched from this position, the forward step is with the **left** foot, and the cut travels diagonally from left shoulder to the opponent's right side. Mirrored offline footwork is a modern exercise, not a separately specified instruction in the left Donna caption.
 
 ### **Why Both Sides Matter**
 
@@ -94,7 +91,7 @@ The most natural path between the two Donna guards passes through Dente di Zengh
 
 A Fendente from Donna Destra finishes in Dente di Zenghiaro. From there, the fencer winds across, hips rotating, blade rising behind the opposite shoulder, into Donna Sinestra. The Fendente Sinestra finishes again in Dente di Zenghiaro, from which the fencer can return to Donna Destra.
 
-This cycle is one of the fundamental flowing sequences in the system:
+This cycle is a modern training sequence:
 
 **Donna Destra → Fendente → Zenghiaro → Donna Sinestra → Fendente → Zenghiaro**
 
@@ -130,7 +127,7 @@ The most common is the **fendente**, a powerful descending cut. The sword travel
 
 Another common use of the guard is to apply pressure against the opponent’s structure. Even if your original strike is parried, such as a fendente, the momentum of the cut can drive the opponent’s blade aside and create opportunities for follow-up attacks.
 
-Fiore also describes a tactic for countering thrusts. By stepping off the line with the front foot while delivering a descending cut, the fencer allows the thrust to pass harmlessly while striking simultaneously. This movement both avoids the attack and controls the engagement.
+Fiore describes offline footwork for exchanging thrusts (Getty f. 23v-b); the exchange at 26v-a uses a returning thrust. Breaking the thrust with a descending action is a distinct play at 26v-c. The following tactical ideas are interpretations, not guarantees of safety.
 
 ---
 
@@ -146,7 +143,7 @@ The bilateral dimension of the guard is especially important in modern training.
 
 ## **Connection to the Four Virtues**
 
-Each of Fiore’s guards reflects the four virtues represented in the segno.
+Applying the four virtues to individual guards is our modern coaching framework.
 
 Posta di Donna expresses all four.
 
@@ -216,7 +213,7 @@ In partner practice, the strike is delivered slowly while the partner observes t
 
 ### **Drill 3 — Off-Line Footwork**
 
-Fiore describes a passing step that moves the fencer off the line of attack.
+The right Donna caption describes an advance offline and a transverse pass in connection with the exchange of thrusts.
 
 From Posta di Donna with the left foot forward, step the left foot offline at roughly a forty-five degree angle to the left. The right foot then passes forward to become the new lead foot.
 
@@ -242,7 +239,11 @@ Posta di Donna Destra is a guard of stored power.
 
 The sword waits behind the body, gathering momentum before striking. When used with proper structure and timing, it allows the fencer to deliver powerful attacks, break opposing guards, and counter incoming thrusts with decisive action.
 
-It demonstrates a core principle of Fiore’s art:
+It illustrates a modern coaching principle inspired by the source:
 
 **A well-prepared strike ends the exchange before the opponent can recover.**
 
+## Sources
+
+- Fiore dei Liberi, *Fior di Battaglia*, J. Paul Getty Museum, MS Ludwig XV 13, ff. 23v-b and 23v-d. [Manuscript record and digitized leaves](https://www.getty.edu/art/collection/object/103RW1); [folio scan index](https://wiki.swordschool.com/wiki/Fiore%3A_The_Getty_Manuscript).
+- [Four-witness concordance, Wiktenauer](https://www.wiktenauer.com/wiki/Fiore): Michael Chidester (concordance and Italian transcriptions), Colin Hatcher (Getty English translation), Michael Chidester (Morgan and Novati English translations), Kendra Brown and Rebecca Garber (Paris transcription and translation). Morgan ff. 12r-b and 13r-b; Pisani-Dossi ff. 18a-b and 19a-b; Paris ff. 12v-b and 13v-b. The descriptions above are Steel Crown summaries, not verbatim transcriptions or translations.

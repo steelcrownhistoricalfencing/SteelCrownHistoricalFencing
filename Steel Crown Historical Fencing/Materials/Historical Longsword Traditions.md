@@ -18,13 +18,13 @@ Today, four traditions are particularly influential within Historical European M
 
 Armizare is one of the oldest complete martial systems preserved in Europe. Rather than teaching only swordsmanship, Fiore presents a complete curriculum for the professional man-at-arms.
 
-Students begin with wrestling before progressing through dagger, one-handed sword, longsword, spear, pollaxe, mounted combat, and armored fighting. Each weapon builds upon principles learned in the previous one, creating a cohesive martial art rather than separate disciplines.
+The Getty manuscript begins with wrestling and dagger and includes several sword contexts, poleaxe, spear and mounted combat. Other witnesses arrange material differently. The idea of teaching these in a fixed progression is a modern interpretation.
 
 ### Philosophy
 
 Armizare emphasizes controlling the opponent rather than overpowering them.
 
-Key principles include timing, measure, balance, leverage, body mechanics, and the crossing of swords (*incrosada*). Rather than relying on speed alone, Fiore teaches students to safely gain control before delivering decisive attacks.
+Key principles include timing, measure, balance, leverage, body mechanics, and the crossing of swords (*incrosada*). The text emphasizes varied covers, strikes, remedies and counters; the use of these principles in sport is a modern interpretation.
 
 ### Characteristics
 
@@ -41,7 +41,7 @@ Grappling with the sword, counterattacks, blade control, tactical versatility.
 
 ### How It Shows Up in Modern HEMA
 
-Armizare is one of the most widely studied traditions in modern HEMA. The Getty manuscript is fully available through the J. Paul Getty Museum's open content program, and the Wiktenauer project provides transcriptions and translations of all known Fiore manuscripts.
+Armizare is one of the most widely studied traditions in modern HEMA. The [Getty manuscript](https://www.getty.edu/art/collection/object/103RW1) is digitized, and the [Wiktenauer concordance](https://www.wiktenauer.com/wiki/Fiore) compares the four principal manuscript witnesses, including the Novati facsimile of the Pisani-Dossi manuscript.
 
 Fiore's complete system is particularly attractive to modern practitioners because it addresses so many situations within a single coherent framework. The wrestling foundation means stretto techniques carry real mechanical weight, and the integration across weapons means a longsword student can find direct connections to dagger and pollaxe without learning an entirely new system.
 
