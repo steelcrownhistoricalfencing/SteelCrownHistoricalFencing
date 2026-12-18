@@ -1,3 +1,33 @@
+<section class="event-feature" aria-labelledby="indes-home-title" markdown="1">
+<div class="event-feature-copy" markdown="1">
+
+<p class="event-eyebrow">Tournament · April 3, 2027</p>
+
+## INDES Charlotte { #indes-home-title }
+
+<p class="event-division">Open Longsword Tournament</p>
+
+**Saturday, April 3 · 12:00 PM ET**  
+King Tiger · Belmont, NC
+
+$35 standard competitor registration · 50 competitor spots
+
+Registration: December 18, 2026 – April 2, 2027 (ET)
+
+<div class="event-actions" markdown="1">
+[Register now](https://docs.google.com/forms/d/1Ld7w4TyA63tn4cf3zDLBsNTEzh8rnqyK3ledwBaKPqY/viewform){ .md-button .event-button-primary }
+[Tournament details](indes-charlotte.md){ .md-button .event-button-secondary }
+</div>
+
+<p class="event-note">Spectators are free.</p>
+</div>
+<div class="event-feature-art" markdown="1">
+
+![INDES and Steel Crown Historical Fencing: INDES Charlotte Open Longsword Tournament, April 3, 2027](assets/events/indes-charlotte-2027.webp){ width="1080" height="1080" }
+
+</div>
+</section>
+
 <div class="hero-section">
   <img src="assets/Logo.png" alt="Steel Crown Historical Fencing" class="hero-logo">
   <div class="hero-title">Steel Crown Historical Fencing</div>
