@@ -17,7 +17,7 @@ hide:
 
 ## Chris Mineweaser
 
-<p class="leadership-role">President &amp; Instructor</p>
+<p class="leadership-role">Owner and Instructor</p>
 
 Chris Mineweaser has been competing in Historical European Martial Arts (HEMA) longsword tournaments since 2023. Through competition, he continually challenges himself, seeking opportunities to test his skills against a wide variety of fencers. One of his most recent accomplishments was earning **gold at INDES Savannah 2026**, finishing the tournament undefeated. He values the lessons that come from competition, disciplined training, and historical study.
 
