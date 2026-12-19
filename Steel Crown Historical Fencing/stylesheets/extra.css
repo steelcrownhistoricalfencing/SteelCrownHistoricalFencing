@@ -239,10 +239,41 @@
 }
 
 @media print {
+  body:has(.leadership-page) {
+    background: #fff !important;
+    color: #202020 !important;
+  }
+  body:has(.leadership-page) .md-header,
+  body:has(.leadership-page) .md-tabs,
+  body:has(.leadership-page) .md-sidebar,
+  body:has(.leadership-page) .md-footer,
+  body:has(.leadership-page) .md-top {
+    display: none !important;
+  }
+  body:has(.leadership-page) .md-grid,
+  body:has(.leadership-page) .md-main__inner,
+  body:has(.leadership-page) .md-content,
+  body:has(.leadership-page) .md-content__inner {
+    display: block;
+    width: auto;
+    max-width: none;
+    padding: 0;
+    margin: 0;
+    background: #fff;
+  }
+  .md-typeset:has(.leadership-page) h1 {
+    color: #202020;
+    font-size: 22pt;
+    margin: 0 0 14pt;
+  }
+  .md-typeset .leadership-page {
+    container: none;
+    margin: 0;
+  }
   .md-typeset .leadership-profile {
-    display: grid;
-    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-    gap: 1rem;
+    grid-template-columns: 1.85in minmax(0, 1fr);
+    gap: 16pt;
+    padding-bottom: 14pt;
     break-inside: avoid;
   }
   .md-typeset .leadership-portrait {
@@ -250,8 +281,36 @@
     padding: 0;
     background: none;
   }
+  .md-typeset .leadership-bio h2 {
+    color: #202020;
+    font-size: 20pt;
+    margin: 0 0 4pt;
+  }
+  .md-typeset .leadership-bio .leadership-role {
+    color: #555;
+    font-size: 9pt;
+    margin: 0 0 8pt;
+    padding-bottom: 6pt;
+    border-color: #999;
+  }
+  .md-typeset .leadership-bio p:not(.leadership-role) {
+    color: #202020;
+    font-size: 10.5pt;
+    line-height: 1.45;
+    margin: 0 0 8pt;
+  }
   .md-typeset .leadership-profile--text {
     display: block;
+    border-color: #ccc;
+    padding: 10pt 0 0;
+  }
+  .md-typeset .leadership-profile--text h2 {
+    font-size: 15pt;
+  }
+  .md-typeset .leadership-profile--text .leadership-role {
+    border: 0;
+    padding: 0;
+    margin: 0;
   }
 }
 
