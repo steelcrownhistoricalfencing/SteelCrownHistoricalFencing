@@ -37,7 +37,7 @@ In addition to competing, Chris has been involved in instructing since 2024. His
 
 ## Jennifer Pelon
 
-<p class="leadership-role">Co-Founder and Instructor</p>
+<p class="leadership-role">Co-Owner and Instructor</p>
 
 As a co-founder of Steel Crown Historical Fencing, Jennifer is passionate about helping students build confidence in their fencing and find their footing in competitive HEMA. She focuses on helping students navigate the challenges of competition, overcome personal barriers, and develop confidence in their abilities while fostering a supportive and collaborative training environment.
 
