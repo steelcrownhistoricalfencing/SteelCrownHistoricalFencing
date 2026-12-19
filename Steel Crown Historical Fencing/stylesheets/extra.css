@@ -145,60 +145,174 @@
   margin-bottom: 1.5rem;
 }
 
-/* ── Team member cards ────────────────────────────────────────────────────── */
-.team-grid {
+/* ── Leadership profiles ─────────────────────────────────────────────────── */
+.md-typeset .leadership-page {
+  container: leadership / inline-size;
+  margin: 1.75rem 0 2.5rem;
+}
+
+.md-typeset .leadership-profile {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 1.75rem;
-  margin: 2rem 0;
+  grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.2fr);
+  align-items: start;
+  gap: clamp(1.5rem, 3vw, 2.75rem);
+  padding: 0 0 2rem;
 }
 
-.team-card {
-  border: 1px solid rgba(91, 155, 213, 0.2);
-  border-radius: 0.4rem;
-  overflow: hidden;
-  text-align: center;
+.md-typeset .leadership-portrait {
+  min-width: 0;
+  position: relative;
+  padding: 0 0 0.4rem 0.4rem;
+  background: linear-gradient(0deg, rgba(91, 155, 213, 0.24), transparent 55%);
 }
 
-[data-md-color-scheme="slate"] .team-card {
-  background: rgba(255, 255, 255, 0.03);
-}
-
-[data-md-color-scheme="default"] .team-card {
-  background: rgba(0, 0, 0, 0.02);
-}
-
-.team-card img {
-  width: 100%;
-  aspect-ratio: 1 / 1;
-  object-fit: cover;
+.md-typeset .leadership-portrait img {
   display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.15rem;
 }
 
-.team-card-body {
-  padding: 1rem 1.25rem 1.25rem;
+.md-typeset .leadership-bio {
+  min-width: 0;
 }
 
-.team-card-name {
-  font-size: 1rem;
-  font-weight: 600;
-  margin: 0 0 0.2rem;
+.md-typeset .leadership-bio h2 {
+  border: 0;
+  padding: 0;
+  margin: 0 0 0.35rem;
   color: var(--md-default-fg-color);
+  font-size: clamp(1.55rem, 3vw, 2.3rem);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.035em;
 }
 
-.team-card-role {
+.md-typeset .leadership-bio .leadership-role {
+  margin: 0 0 1.25rem;
   font-size: 0.75rem;
+  line-height: 1.5;
+  letter-spacing: 0.11em;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--md-accent-fg-color);
-  margin: 0 0 0.75rem;
+  color: var(--md-default-fg-color--light);
+  padding-bottom: 0.8rem;
+  border-bottom: 2px solid var(--md-accent-fg-color);
 }
 
-.team-card-bio {
-  font-size: 0.85rem;
-  color: var(--md-default-fg-color--light);
-  line-height: 1.6;
+.md-typeset .leadership-bio p:not(.leadership-role) {
+  margin: 0 0 1rem;
+  font-size: 0.84rem;
+  line-height: 1.8;
+}
+
+.md-typeset .leadership-bio p:last-child {
+  margin-bottom: 0;
+}
+
+.md-typeset .leadership-profile--text {
+  display: block;
+  border-top: 1px solid var(--md-default-fg-color--lightest);
+  padding: 1.5rem 0 0;
+}
+
+.md-typeset .leadership-profile--text h2 {
+  font-size: 1.45rem;
+  letter-spacing: -0.02em;
+}
+
+.md-typeset .leadership-profile--text .leadership-role {
+  border: 0;
+  padding: 0;
   margin: 0;
+}
+
+@container leadership (max-width: 32rem) {
+  .md-typeset .leadership-profile {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+  }
+  .md-typeset .leadership-portrait {
+    width: min(100%, 22rem);
+    margin-inline: auto;
+  }
+}
+
+@media print {
+  html:has(.leadership-page),
+  body:has(.leadership-page) {
+    background: #fff !important;
+    color: #202020 !important;
+  }
+  body:has(.leadership-page) .md-header,
+  body:has(.leadership-page) .md-tabs,
+  body:has(.leadership-page) .md-sidebar,
+  body:has(.leadership-page) .md-footer,
+  body:has(.leadership-page) .md-top {
+    display: none !important;
+  }
+  body:has(.leadership-page) .md-grid,
+  body:has(.leadership-page) .md-main__inner,
+  body:has(.leadership-page) .md-content,
+  body:has(.leadership-page) .md-content__inner {
+    display: block;
+    width: auto;
+    max-width: none;
+    padding: 0;
+    margin: 0;
+    background: #fff;
+  }
+  .md-typeset:has(.leadership-page) h1 {
+    color: #202020;
+    font-size: 22pt;
+    margin: 0 0 14pt;
+  }
+  .md-typeset .leadership-page {
+    container: none;
+    margin: 0;
+  }
+  .md-typeset .leadership-profile {
+    grid-template-columns: 1.85in minmax(0, 1fr);
+    gap: 16pt;
+    padding-bottom: 14pt;
+    break-inside: avoid;
+  }
+  .md-typeset .leadership-portrait {
+    width: 100%;
+    padding: 0;
+    background: none;
+  }
+  .md-typeset .leadership-bio h2 {
+    color: #202020;
+    font-size: 20pt;
+    margin: 0 0 4pt;
+  }
+  .md-typeset .leadership-bio .leadership-role {
+    color: #555;
+    font-size: 9pt;
+    margin: 0 0 8pt;
+    padding-bottom: 6pt;
+    border-color: #999;
+  }
+  .md-typeset .leadership-bio p:not(.leadership-role) {
+    color: #202020;
+    font-size: 10.5pt;
+    line-height: 1.45;
+    margin: 0 0 8pt;
+  }
+  .md-typeset .leadership-profile--text {
+    display: block;
+    border-color: #ccc;
+    padding: 10pt 0 0;
+  }
+  .md-typeset .leadership-profile--text h2 {
+    font-size: 15pt;
+  }
+  .md-typeset .leadership-profile--text .leadership-role {
+    border: 0;
+    padding: 0;
+    margin: 0;
+  }
 }
 
 /* When inside a course section, hide sibling course sections from sidebar */

@@ -1,47 +1,42 @@
+---
+hide:
+  - toc
+---
+
 # Who We Are
 
-Steel Crown Historical Fencing was founded in Charlotte, NC by a group of practitioners who wanted to build something more than a training group, a club with genuine standards, a shared identity, and a long-term commitment to the art.
+<div class="leadership-page" markdown="1">
 
-<div class="team-grid" markdown>
+<section class="leadership-profile" aria-labelledby="chris-mineweaser" markdown="1">
 
-<div class="team-card" markdown>
-<img src="../../assets/team/chris-mineweaser.jpg" alt="Chris Mineweaser">
-<div class="team-card-body" markdown>
-<p class="team-card-name">Chris Mineweaser</p>
-<p class="team-card-role">President</p>
-<!-- TODO: replace with real bio -->
-<p class="team-card-bio">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris.</p>
-</div>
+<div class="leadership-portrait">
+  <img src="../../assets/team/chris-mineweaser-portrait.webp" alt="Chris Mineweaser wearing fencing gear at a HEMA tournament" width="1536" height="2048" fetchpriority="high" decoding="async">
 </div>
 
-<div class="team-card" markdown>
-<img src="../../assets/team/jennifer-pelon.jpg" alt="Jennifer Pelon">
-<div class="team-card-body" markdown>
-<p class="team-card-name">Jennifer Pelon</p>
-<p class="team-card-role">Co-Founder</p>
-<!-- TODO: replace with real bio -->
-<p class="team-card-bio">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris.</p>
-</div>
+<div class="leadership-bio" markdown="1">
+
+## Chris Mineweaser
+
+<p class="leadership-role">Owner and Instructor</p>
+
+Chris Mineweaser has been competing in Historical European Martial Arts (HEMA) longsword tournaments since 2023. Through competition, he continually challenges himself, seeking opportunities to test his skills against a wide variety of fencers. One of his most recent accomplishments was earning **gold at INDES Savannah 2026**, finishing the tournament undefeated. He values the lessons that come from competition, disciplined training, and historical study.
+
+In addition to competing, Chris has been involved in instructing since 2024. His approach to teaching centers on encouraging students to challenge themselves, develop their individual abilities, and build confidence in their fencing. Beyond his personal development and instruction, Chris hopes to contribute to the strength of the wider HEMA community by building collaborative relationships that foster growth of the art at large.
+
 </div>
 
-<div class="team-card" markdown>
-<img src="../../assets/team/drew-anton.jpg" alt="Drew Anton">
-<div class="team-card-body" markdown>
-<p class="team-card-name">Drew Anton</p>
-<p class="team-card-role">Co-Founder</p>
-<!-- TODO: replace with real bio -->
-<p class="team-card-bio">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris.</p>
-</div>
+</section>
+
+<section class="leadership-profile leadership-profile--text" aria-labelledby="jennifer-pelon" markdown="1">
+
+<div class="leadership-bio" markdown="1">
+
+## Jennifer Pelon
+
+<p class="leadership-role">Co-Founder and Instructor</p>
+
 </div>
 
-<div class="team-card" markdown>
-<img src="../../assets/team/jordon-daigle.jpg" alt="Jordon Daigle">
-<div class="team-card-body" markdown>
-<p class="team-card-name">Jordon Daigle</p>
-<p class="team-card-role">Co-Founder</p>
-<!-- TODO: replace with real bio -->
-<p class="team-card-bio">Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris.</p>
-</div>
-</div>
+</section>
 
 </div>
