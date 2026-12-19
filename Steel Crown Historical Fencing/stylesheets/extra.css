@@ -239,6 +239,7 @@
 }
 
 @media print {
+  html:has(.leadership-page),
   body:has(.leadership-page) {
     background: #fff !important;
     color: #202020 !important;
