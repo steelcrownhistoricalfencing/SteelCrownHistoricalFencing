@@ -33,7 +33,7 @@ In addition to competing, Chris has been involved in instructing since 2024. His
 
 ## Jennifer Pelon
 
-<p class="leadership-role">Co-Founder</p>
+<p class="leadership-role">Co-Founder and Instructor</p>
 
 </div>
 
