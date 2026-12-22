@@ -26,7 +26,7 @@
         for (const button of shop.querySelectorAll("[data-gallery-view]")) {
           button.setAttribute("aria-pressed", String(button.dataset.galleryView === view));
         }
-        if (view === "back") fitName();
+        if (view === "personalized") fitName();
       };
 
       function normalizedName() {
@@ -45,14 +45,14 @@
         const valid = validateName();
         counter.textContent = `${Array.from(name).length}/${limit}`;
         preview.textContent = valid ? name : "";
-        if (showBack) selectView("back");
+        if (showBack) selectView("personalized");
         else fitName();
       }
 
       function fitName() {
         // Match the sample mockup's letter height, shrinking longer names to fit.
         preview.style.fontSize = "5.2cqw";
-        if (stage.dataset.view !== "back" || !preview.clientWidth || !preview.textContent) return;
+        if (stage.dataset.view !== "personalized" || !preview.clientWidth || !preview.textContent) return;
         const css = getComputedStyle(preview);
         const ctx = document.createElement("canvas").getContext("2d");
         ctx.font = `${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
@@ -71,9 +71,9 @@
       }
 
       shop.querySelector("[data-view-name]").addEventListener("click", () => {
-        selectView("back");
+        selectView("personalized");
         stage.scrollIntoView({ block: "center", behavior: "instant" });
-        shop.querySelector('[data-gallery-view="back"]').focus({ preventScroll: true });
+        shop.querySelector('[data-gallery-view="personalized"]').focus({ preventScroll: true });
       });
 
       input.addEventListener("input", () => {
@@ -97,7 +97,7 @@
       shop.querySelector("[data-reset-order]").addEventListener("click", () => {
         form.reset();
         updateName();
-        selectView("front");
+        selectView("back");
         clearResult();
         form.querySelector("[name=size]").focus();
       });

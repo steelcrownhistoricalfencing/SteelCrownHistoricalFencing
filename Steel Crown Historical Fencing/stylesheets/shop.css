@@ -49,7 +49,8 @@
   margin: 0;
 }
 .md-typeset .sc-shop-name-preview {
-  color: #dcdcdc;
+  /* Sampled from the actual Printful rear rendering, not the print ink. */
+  color: #b7b7b7;
   position: absolute;
   z-index: 2;
   top: 18.6%;
@@ -68,7 +69,7 @@
 }
 .md-typeset .sc-shop-gallery-options {
   display: grid;
-  grid-template-columns: repeat(3,minmax(0,1fr));
+  grid-template-columns: repeat(4,minmax(0,1fr));
   gap: .4rem;
   margin-top: .6rem;
 }
@@ -240,6 +241,7 @@
 @media (max-width: 760px) {
   .md-typeset .sc-shop-grid { grid-template-columns: 1fr; gap: 1.2rem; }
   .md-typeset .sc-shop-view-name { display: block; }
+  .md-typeset .sc-shop-gallery-options { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .md-typeset .sc-shop-sizes { grid-template-columns: repeat(4,minmax(0,1fr)); }
 }
 @media print {
