@@ -53,9 +53,9 @@
         render.disabled=busy || !connected || !size() || !canPersonalize || !validate();
         if (!connected) return;
         if (busy) return;
-        if (name() && !canPersonalize) status.textContent="Personalized artwork is not connected yet. Leave the name blank to test the original Printful render.";
+        if (name() && !canPersonalize) status.textContent="Personalized previews are not enabled for this size yet. Leave the name blank to test the original Printful render.";
         else if (!size()) status.textContent="Select a size to request a full-resolution mockup.";
-        else if (!selectedRender) status.textContent="Printful generates the preview on request. This may take a minute.";
+        else if (!selectedRender) status.textContent="Printful generates the preview on request. A first personalized render may take a few minutes.";
       }
       async function request(path,options={}) {
         const response=await fetch(api+path,{...options, credentials:"omit",cache:"no-store"});
@@ -91,7 +91,7 @@
           const label=document.createElement("span"); label.textContent=image.label || "Jacket";
           button.append(thumb,label); gallery.append(button);
         }
-        selectPhoto(gallery.querySelector("button"));
+        selectPhoto((personalized && Array.from(gallery.querySelectorAll("button")).find(b=>/back/i.test(b.getAttribute("aria-label")) && /men|ghost|flat/i.test(b.getAttribute("aria-label")))) || (personalized && Array.from(gallery.querySelectorAll("button")).find(b=>/back/i.test(b.getAttribute("aria-label")))) || gallery.querySelector("button"));
         caption.textContent=personalized
           ? "Personalized mockup rendered by Printful using the configured print artwork."
           : "Original product template rendered by Printful. Any sample lettering is part of the template.";
@@ -102,8 +102,8 @@
         busy=true; refreshButton(); status.textContent="Sending your jacket to Printful for rendering…";
         try {
           let job=await request("/api/previews",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({size:s,name:n})});
-          for (let i=0; job.status==="pending" && i<18; i++) {
-            status.textContent="Printful is creating your mockup. Please keep this page open…";
+          for (let i=0; job.status==="pending" && i<25; i++) {
+            status.textContent=job.phase==="preparing_artwork" ? "Preparing your name on the original print artwork…" : "Printful is creating your mockup. Please keep this page open…";
             await wait(Math.max(12000,Number(job.poll_after_seconds||12)*1000));
             if (!shop.isConnected || version!==revision) return;
             job=await request("/api/previews/"+encodeURIComponent(job.id));
