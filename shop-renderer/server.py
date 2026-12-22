@@ -71,7 +71,10 @@ def printful(method, path, body=None):
     headers = {"Authorization": "Bearer " + token,
                "Content-Type": "application/json", "Accept": "application/json"}
     # Account-level templates are not scoped to an individual store.
-    if not path.startswith("/product-templates/"):
+    if path.startswith("/products/"):
+        # The catalog is public and does not need credentials or a store.
+        headers.pop("Authorization")
+    elif not path.startswith("/product-templates/"):
         headers["X-PF-Store-Id"] = store
     operation = "/".join(path.split("?", 1)[0].split("/")[:3])
     # Log only fixed endpoint categories and codes, never response bodies,
@@ -92,7 +95,22 @@ def printful(method, path, body=None):
         LOG.info("Printful %s %s accepted", method, operation)
         return payload["result"]
     except HTTPError as e:
-        LOG.warning("Printful %s %s HTTP %d", method, operation, e.code)
+        # Classify the upstream error without recording its raw text.
+        reason = "unclassified"
+        try:
+            err = e.read(8192).decode("utf-8", errors="replace").lower()
+            for pattern, label in (
+                ("scope", "scope"), ("permission", "permission"),
+                ("store", "store"), ("technique", "technique"),
+                ("option", "option"), ("template", "template"),
+                ("variant", "variant"), ("unauthorized", "authorization"),
+            ):
+                if pattern in err:
+                    reason = label
+                    break
+        except OSError:
+            pass
+        LOG.warning("Printful %s %s HTTP %d (%s)", method, operation, e.code, reason)
         if e.code == 429:
             raise ApiError(429, "Printful is busy. Please try again in a minute.")
         raise ApiError(502, "Printful could not complete this preview. Please try again later.") from None
@@ -196,7 +214,9 @@ class Renderer:
                 variants[v["size"]] = v["id"]
         if not variants:
             raise ApiError(409, "No compatible jacket sizes found in the Printful template.")
-        prints = self.remote("GET", f"/mockup-generator/printfiles/{pid}?technique=CUT-SEW")
+        techniques = {p.get("technique_key") for p in t.get("placements", [])}
+        technique = next((x for x in ("CUT-SEW", "SUBLIMATION") if x in techniques), "CUT-SEW")
+        prints = self.remote("GET", f"/mockup-generator/printfiles/{pid}?technique={technique}")
         self.metadata = (pid, variants, prints, t)
         self.metadata_time = self.clock()
         return self.metadata
