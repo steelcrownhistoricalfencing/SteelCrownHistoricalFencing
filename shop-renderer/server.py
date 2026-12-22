@@ -1,6 +1,7 @@
 """Printful mockup-only API. No payment, order or fulfillment endpoints."""
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -14,6 +15,8 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
 from PIL import Image, ImageDraw, ImageFont
+
+LOG = logging.getLogger("gunicorn.error")
 
 SIZES = ("XS", "S", "M", "L", "XL", "2XL", "3XL")
 TEMPLATE_ID = 112524645
@@ -65,8 +68,18 @@ def printful(method, path, body=None):
     store = os.environ.get("PRINTFUL_STORE_ID", "")
     if not token or not store.isdigit():
         raise ApiError(503, "Printful rendering is not connected yet.")
-    headers = {"Authorization": "Bearer " + token, "X-PF-Store-Id": store,
+    headers = {"Authorization": "Bearer " + token,
                "Content-Type": "application/json", "Accept": "application/json"}
+    # Account-level templates are not scoped to an individual store.
+    if not path.startswith("/product-templates/"):
+        headers["X-PF-Store-Id"] = store
+    operation = "/".join(path.split("?", 1)[0].split("/")[:3])
+    # Log only fixed endpoint categories and codes, never response bodies,
+    # token values, task keys, names, URLs or artwork.
+    if operation.startswith("/product-templates/"):
+        operation = "/product-templates/{id}"
+    elif operation.startswith("/products/"):
+        operation = "/products/{id}"
     req = Request("https://api.printful.com" + path,
                   data=json.dumps(body).encode() if body is not None else None,
                   headers=headers, method=method)
@@ -74,13 +87,17 @@ def printful(method, path, body=None):
         with urlopen(req, timeout=25) as res:
             payload = json.loads(res.read(4 * 1024 * 1024))
         if payload.get("code") != 200:
+            LOG.warning("Printful %s %s returned an unexpected response code", method, operation)
             raise ApiError(502, "Printful did not accept the rendering request.")
+        LOG.info("Printful %s %s accepted", method, operation)
         return payload["result"]
     except HTTPError as e:
+        LOG.warning("Printful %s %s HTTP %d", method, operation, e.code)
         if e.code == 429:
             raise ApiError(429, "Printful is busy. Please try again in a minute.")
         raise ApiError(502, "Printful could not complete this preview. Please try again later.") from None
-    except (URLError, TimeoutError, ValueError, KeyError, OSError):
+    except (URLError, TimeoutError, ValueError, KeyError, OSError) as e:
+        LOG.warning("Printful %s %s failed (%s)", method, operation, type(e).__name__)
         raise ApiError(502, "Could not reach Printful. Please try again later.") from None
 
 def image_url(value):
@@ -285,6 +302,8 @@ class Renderer:
             status = result.get("status")
             if status == "completed":
                 job["images"] = mockup_images(result, job["variant"])
+                LOG.info("Printful completed task: %d usable images, %d returned printfiles",
+                         len(job["images"]), len(result.get("printfiles") or []))
                 job["status"] = "completed" if job["images"] else "failed"
                 job["art"] = {}
             elif status in ("failed","error"):
