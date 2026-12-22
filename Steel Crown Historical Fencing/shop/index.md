@@ -8,7 +8,7 @@ hide:
 
 # Steel Crown Shop
 
-<div class="sc-shop" data-sc-shop data-preview-api="" markdown="0">
+<div class="sc-shop" data-sc-shop data-preview-api="https://steel-crown-printful-preview.onrender.com" markdown="0">
   <p class="sc-shop-notice"><strong>Store preview</strong> · No payments or shipments.</p>
   <div class="sc-shop-grid">
     <section class="sc-shop-gallery" aria-label="Jacket photography">
