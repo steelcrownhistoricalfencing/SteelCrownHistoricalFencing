@@ -1,4 +1,6 @@
 """Printful mockup-only API. No payment, order or fulfillment endpoints."""
+import hashlib
+import hmac
 import io
 import json
 import logging
@@ -132,6 +134,26 @@ def image_url(value):
         or u.hostname == "printfulcdn.com" or u.hostname.endswith(".printfulcdn.com")
         or u.hostname.endswith(".amazonaws.com") or u.hostname.endswith(".cloudfront.net")
     ) and not u.username and not u.password
+
+def review_authorized(environ):
+    """Temporary private engineering review, disabled without a configured hash."""
+    expected = os.environ.get("ARTWORK_REVIEW_SHA256", "")
+    auth = environ.get("HTTP_AUTHORIZATION", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected) or not auth.startswith("Bearer ") or len(auth) > 256:
+        return False
+    digest = hashlib.sha256(auth[7:].encode()).hexdigest()
+    return hmac.compare_digest(digest, expected)
+
+def panel_refs(result, variant):
+    refs = {}
+    for panel in result.get("printfiles") or []:
+        placement, url = panel.get("placement"), panel.get("url")
+        if (variant in (panel.get("variant_ids") or []) and isinstance(placement,str)
+            and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", placement) and image_url(url)):
+            if placement in refs:
+                raise ApiError(409, "Duplicate Printful panel placement")
+            refs[placement] = url
+    return refs
 
 def mockup_images(result, variant):
     images, seen = [], set()
@@ -331,6 +353,8 @@ class Renderer:
             status = result.get("status")
             if status == "completed":
                 job["images"] = mockup_images(result, job["variant"])
+                if not job["design"][1] and os.environ.get("ARTWORK_REVIEW_SHA256"):
+                    job["panel_refs"] = panel_refs(result, job["variant"])
                 LOG.info("Printful completed task: %d usable images, %d returned printfiles",
                          len(job["images"]), len(result.get("printfiles") or []))
                 job["status"] = "completed" if job["images"] else "failed"
@@ -339,6 +363,20 @@ class Renderer:
                 job["status"] = "failed"
                 job["art"] = {}
             return self.public(job)
+
+    def review(self, key):
+        with self.lock:
+            self.clean()
+            job = self.jobs.get(key)
+            if not job or job["status"] != "completed" or job["design"][1]:
+                raise ApiError(404, "Review not available")
+            _, _, prints, template = self.catalog()
+            return {"variant":job["variant"], "size":job["design"][0],
+                    "panels":job.get("panel_refs", {}), "print_spec":prints,
+                    "template_updated_at":template.get("updated_at"),
+                    "template_placements":template.get("placements"),
+                    "option_data":template.get("option_data"),
+                    "placement_option_data":template.get("placement_option_data")}
 
     def artwork(self, key, placement):
         with self.lock:
@@ -389,6 +427,9 @@ def application_factory(renderer=None):
             match = re.fullmatch(r"/api/previews/([A-Za-z0-9_-]{32})",path)
             if method == "GET" and match:
                 return send(200,renderer.status(match[1]))
+            match = re.fullmatch(r"/internal/review/([A-Za-z0-9_-]{32})",path)
+            if method == "GET" and match and review_authorized(environ):
+                return send(200,renderer.review(match[1]))
             match = re.fullmatch(r"/art/([A-Za-z0-9_-]{32})/([a-zA-Z0-9_-]+)\.png",path)
             if method == "GET" and match:
                 content = renderer.artwork(match[1], match[2])
