@@ -7,11 +7,10 @@ class FakePrintful:
     def __init__(self): self.calls = []
     def __call__(self, method, path, body=None):
         self.calls.append((method,path,body))
-        if path.startswith("/product-templates/"): return {"product_id":999,"available_variant_ids":[123]}
-        if path=="/products/999": return {"variants":[{"size":"L","id":123},{"size":"M","id":456}]}
+        if path.startswith("/product-templates/"): return {"product_id":390,"available_variant_ids":[10880]}
         if path.startswith("/mockup-generator/printfiles/"): return {"option_groups":["Flat","Model"],"options":["Front","Back"]}
-        if path=="/mockup-generator/create-task/999": return {"task_key":"private-task"}
-        if path.startswith("/mockup-generator/task?"): return {"status":"completed","mockups":[{"placement":"back","variant_ids":[123],"mockup_url":"https://files.cdn.printful.com/test.jpg","extra":[{"url":"https://files.cdn.printful.com/test2.jpg","title":"Model back"}]}]}
+        if path=="/mockup-generator/create-task/390": return {"task_key":"private-task"}
+        if path.startswith("/mockup-generator/task?"): return {"status":"completed","mockups":[{"placement":"back","variant_ids":[10880],"mockup_url":"https://files.cdn.printful.com/test.jpg","extra":[{"url":"https://files.cdn.printful.com/test2.jpg","title":"Model back"}]}]}
         raise AssertionError(path)
 
 class RendererTest(unittest.TestCase):
@@ -33,6 +32,18 @@ class RendererTest(unittest.TestCase):
         self.assertEqual(final["status"],"completed")
         self.assertEqual(len(final["images"]),2)
         self.assertEqual(final["images"][1]["label"],"Model back")
+    def test_template_only_does_not_require_printfile_metadata(self):
+        fake = self.remote
+        def unavailable_prints(method, path, body=None):
+            if path.startswith("/mockup-generator/printfiles/"):
+                raise ApiError(502, "Printfile metadata unavailable")
+            return fake(method, path, body)
+        renderer = Renderer(unavailable_prints, lambda:self.now)
+        self.assertEqual(renderer.start("L","")["status"],"pending")
+        self.assertEqual(fake.calls[-1][2]["variant_ids"],[10880])
+        self.assertNotIn("option_groups",fake.calls[-1][2])
+        with self.assertRaises(ApiError):
+            renderer.start("M","")
     def test_missing_artwork_blocks_personal_name(self):
         with self.assertRaises(ApiError) as ctx: self.renderer.start("L","MINEWEASER")
         self.assertEqual(ctx.exception.code,409)

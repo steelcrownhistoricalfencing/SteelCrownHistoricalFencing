@@ -20,6 +20,11 @@ LOG = logging.getLogger("gunicorn.error")
 
 SIZES = ("XS", "S", "M", "L", "XL", "2XL", "3XL")
 TEMPLATE_ID = 112524645
+# Verified against the public Printful catalog product 390, 2026-12-22.
+# Always intersect with the authenticated template variants before use.
+BOMBER_PRODUCT_ID = 390
+BOMBER_VARIANTS = {"XS":10877, "S":10878, "M":10879, "L":10880,
+                   "XL":10881, "2XL":10882, "3XL":10883}
 ROOT = Path(__file__).resolve().parent
 ORIGINS = {"https://steelcrownhistoricalfencing.com", "https://www.steelcrownhistoricalfencing.com"}
 POLL_INTERVAL = 12
@@ -205,18 +210,22 @@ class Renderer:
         t = self.remote("GET", f"/product-templates/{TEMPLATE_ID}")
         pid = int(t["product_id"])
         allowed = set(t["available_variant_ids"])
-        product = self.remote("GET", f"/products/{pid}")
-        variants = {}
-        for v in product["variants"]:
-            if v["id"] in allowed and v.get("size") in SIZES:
-                if v["size"] in variants:
-                    raise ApiError(409, "The jacket template contains ambiguous size variants.")
-                variants[v["size"]] = v["id"]
+        if pid != BOMBER_PRODUCT_ID:
+            raise ApiError(409, "The saved template does not match the verified bomber jacket.")
+        variants = {size: variant for size, variant in BOMBER_VARIANTS.items() if variant in allowed}
         if not variants:
             raise ApiError(409, "No compatible jacket sizes found in the Printful template.")
         techniques = {p.get("technique_key") for p in t.get("placements", [])}
         technique = next((x for x in ("CUT-SEW", "SUBLIMATION") if x in techniques), "CUT-SEW")
-        prints = self.remote("GET", f"/mockup-generator/printfiles/{pid}?technique={technique}")
+        try:
+            prints = self.remote("GET", f"/mockup-generator/printfiles/{pid}?technique={technique}")
+        except ApiError:
+            # A saved template supplies its artwork and needs no panel spec
+            # to request default mockups. Personalized previews still need it.
+            if config():
+                raise
+            prints = {}
+        LOG.info("Printful verified bomber template with %d available sizes", len(variants))
         self.metadata = (pid, variants, prints, t)
         self.metadata_time = self.clock()
         return self.metadata
@@ -251,7 +260,7 @@ class Renderer:
                    "last_poll": self.clock(), "status": "pending", "art": {}, "images": []}
             payload = {"variant_ids": [variant], "format": "jpg", "width": 2000}
             groups = [g for g in prints.get("option_groups", []) if isinstance(g,str)
-                      and any(w in g.lower() for w in ("model", "flat", "basic", "lifestyle"))]
+                      and any(w in g.lower() for w in ("model", "flat", "basic", "lifestyle", "men's", "women's"))]
             if groups:
                 payload["option_groups"] = groups[:3]
             options = [o for o in prints.get("options", []) if isinstance(o,str)
