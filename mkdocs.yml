@@ -49,14 +49,17 @@ extra_css:
   - stylesheets/documents.css
   - stylesheets/documents-print.css
   - stylesheets/events.css
+  - stylesheets/shop.css
 
 extra_javascript:
   - assets/js/traditions-interactive.js
   - assets/js/document-print.js
+  - assets/js/shop.js
 
 nav:
   - Home: index.md
   - INDES Charlotte: indes-charlotte.md
+  - Shop: shop/index.md
   - About:
     - About/index.md
     - Who We Are: 'About/Who We Are.md'
