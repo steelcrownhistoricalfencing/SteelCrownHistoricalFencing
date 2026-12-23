@@ -55,7 +55,7 @@ extra_css:
 extra_javascript:
   - assets/js/traditions-interactive.js
   - assets/js/document-print.js
-  - assets/js/cart.js?v=20261223-shipping
+  - assets/js/cart.js?v=20261223-shipping-form
   - assets/js/shop.js
 
 nav:
