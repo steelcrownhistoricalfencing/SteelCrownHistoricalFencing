@@ -284,9 +284,20 @@ class Checkout:
             raise CheckoutError(409, "Test checkout amount mismatch.")
         if session.get("status") == "complete" and session.get("payment_status") == "paid":
             if (session.get("metadata") or {}).get("sc_test_recorded") != "1":
-                # The only post-payment mutation is an idempotent test record
-                # in Stripe. No Printful order, shipment, email or live charge.
+                # Record a deterministic review reference with the verified order
+                # specifications already stored in Stripe. This is NOT a Printful
+                # draft order; no customer address or production art has been approved.
+                meta = session["metadata"]
+                lines = [json.loads(meta[key]) for key in sorted(meta)
+                         if re.fullmatch(r"sc_line_[0-9]", key)]
+                artwork = ("jacket_production_art_required" if any(
+                    line["product"] == "team-jacket" for line in lines)
+                    else "hat_synced_art_review_required")
                 self.stripe.call("POST", "/v1/checkout/sessions/" + session["id"],
-                                 {"metadata": {"sc_test_recorded": "1"}},
+                                 {"metadata": {
+                                     "sc_test_recorded": "1",
+                                     "sc_draft_ref": "sc-" + digest(session["id"])[:24],
+                                     "sc_fulfillment": "sandbox_review_only",
+                                     "sc_artwork": artwork}},
                                  "sc-test-record-" + session["id"])
         return {"received": True}
