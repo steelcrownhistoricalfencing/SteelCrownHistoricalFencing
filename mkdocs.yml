@@ -54,6 +54,7 @@ extra_css:
 extra_javascript:
   - assets/js/traditions-interactive.js
   - assets/js/document-print.js
+  - assets/js/cart.js
   - assets/js/shop.js
 
 nav:
@@ -63,6 +64,8 @@ nav:
     - shop/index.md
     - Team Jacket: shop/team-jacket.md
     - Dad Hat: shop/dad-hat.md
+    - Cart: shop/cart.md
+    - Test Checkout: shop/checkout.md
   - About:
     - About/index.md
     - Who We Are: 'About/Who We Are.md'

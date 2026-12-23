@@ -7,8 +7,8 @@ hide:
 ---
 
 <div class="sc-shop sc-product-page" data-sc-shop data-product="dad-hat" data-price-cents="1950" markdown="0">
-  <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Dad Hat</span></nav>
-  <p class="sc-shop-notice"><strong>Preview store</strong> · Payments and shipping are disabled.</p>
+  <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Dad Hat</span><a class="sc-cart-link" href="../cart/">Cart <span data-cart-count>0</span></a></nav>
+  <p class="sc-shop-notice"><strong>Test store</strong> · No real payments or shipments.</p>
   <div class="sc-shop-grid">
     <section class="sc-shop-gallery" aria-label="Hat photography">
       <div class="sc-shop-stage">
@@ -46,16 +46,17 @@ hide:
           <select id="sc-hat-quantity" name="quantity"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
         </div>
         <div class="sc-shop-total"><span>Merchandise subtotal</span><strong data-subtotal>$19.50</strong></div>
-        <button type="submit" class="sc-shop-test-button" disabled>Create test order</button>
-        <p class="sc-order-note">Preview only. Shipping and taxes are not calculated. No payment details are required.</p>
+        <button type="submit" class="sc-shop-test-button" disabled>Add to test cart</button>
+        <p class="sc-order-note">Test cart only. Shipping and taxes are not included.</p>
+        <p class="sc-order-note sc-cart-error" data-cart-error role="alert" hidden></p>
         <div class="sc-shop-test-result" role="status" aria-live="polite" hidden>
-          <strong>Test order created</strong>
+          <strong>Added to your test cart</strong>
           <dl><dt>Product</dt><dd>Steel Crown Dad Hat</dd><dt>Color</dt><dd data-order-color></dd><dt>Size</dt><dd>One size</dd><dt>Quantity</dt><dd data-order-quantity></dd><dt>Merchandise subtotal</dt><dd data-order-subtotal></dd></dl>
-          <p>This is an on-screen simulation. No payment, shipment, or Printful order has been created.</p>
-          <button type="button" data-reset-order>Start another test</button>
+          <p>No payment or shipment has been created. <a href="../cart/">View cart →</a></p>
+          <button type="button" data-reset-order>Continue shopping</button>
         </div>
       </form>
-      <noscript><p>Enable JavaScript to switch colors and create a simulated order.</p></noscript>
+      <noscript><p>Enable JavaScript to switch colors and add a product to the test cart.</p></noscript>
       <div class="sc-product-details">
         <details><summary>Fit &amp; sizing</summary><p>One adjustable size with a relaxed, low-profile crown and a metal buckle. Adjust the strap for a comfortable fit.</p></details>
         <details><summary>Fabric &amp; construction</summary><ul><li>100% chino cotton twill</li><li>Six-panel, unstructured cap with embroidered ventilation eyelets</li><li>Pre-curved brim and adjustable buckle closure</li><li>Flat embroidered Steel Crown emblem on the front</li></ul><p class="sc-detail-source">Specifications from <a href="https://www.printful.com/custom/hats/dad-hats/classic-dad-cap-yupoong-6245cm" target="_blank" rel="noopener noreferrer">Printful's product guide</a>. Follow the care label on the finished cap.</p></details>

@@ -1,4 +1,4 @@
-/* Printful preview-only storefront. No payment or fulfillment API. */
+/* Printful product gallery and test cart. No live orders. */
 (() => {
   "use strict";
   const sizes = new Set(["XS","S","M","L","XL","2XL","3XL"]);
@@ -48,6 +48,18 @@
       const form = shop.querySelector(".sc-shop-form");
       if (!form) continue;
       const result = shop.querySelector(".sc-shop-test-result");
+      function addToCart(item) {
+        const error=shop.querySelector("[data-cart-error]");
+        try {
+          if (!window.SteelCrownCart) throw new Error("Cart is unavailable. Refresh this page.");
+          window.SteelCrownCart.add(item);
+          error.hidden=true;
+          return true;
+        } catch (e) {
+          result.hidden=true; error.textContent=e.message; error.hidden=false;
+          return false;
+        }
+      }
       // A fixed-design item can switch between real color-specific product
       // galleries without calling Printful or creating a live order.
       if (!shop.dataset.previewApi) {
@@ -70,6 +82,7 @@
           event.preventDefault();
           const qty=new FormData(form).get("quantity");
           if (!colors.has(color()) || !quantities.has(qty) || !form.reportValidity()) return;
+          if (!addToCart({product:"dad-hat",color:color(),quantity:Number(qty)})) return;
           shop.querySelector("[data-order-color]").textContent=color();
           shop.querySelector("[data-order-quantity]").textContent=qty;
           shop.querySelector("[data-order-subtotal]").textContent=subtotal();
@@ -121,9 +134,9 @@
         if (orderNote) orderNote.textContent=busy
           ? "Wait for your personalized preview to finish."
           : !valid ? "Use up to 18 letters, spaces, hyphens, periods or apostrophes."
-          : !size() ? "Select your size to create a test order."
+          : !size() ? "Select your size to add to the test cart."
           : name() && !matching ? "Generate and review your personalized photos first."
-          : "This is a local simulation only. No payment details are required.";
+          : "Test cart only. Shipping and taxes are not included.";
       }
       function refreshButton() {
         const canPersonalize=!name() || availableNames.includes(size());
@@ -150,7 +163,7 @@
           const cfg=await request("/api/config");
           connected=cfg.connected===true;
           availableNames=Array.isArray(cfg.personalized_sizes)?cfg.personalized_sizes:[];
-          if (!connected) status.textContent="Printful rendering is awaiting setup. You can still test the order form.";
+          if (!connected) status.textContent="Printful rendering is awaiting setup. You can still add an unpersonalized jacket to the test cart.";
           refreshButton();
         } catch (_) {
           status.textContent="The preview service is unavailable. Refresh the page to reconnect.";
@@ -194,7 +207,7 @@
           if (!shop.isConnected || version!==revision) return;
           if (job.status!=="completed") throw new Error("Preview not ready. Please try again shortly.");
           renderPhotos(job.images,job.personalized===true);
-          selectedRender={size:s,name:n};
+          selectedRender={size:s,name:n,id:job.id};
           status.textContent="Printful preview ready.";
           if (window.innerWidth<=760) photo.scrollIntoView({block:"center",behavior:"smooth"});
         } catch(e) {
@@ -213,18 +226,22 @@
       }
       input.addEventListener("input",invalidate);
       for(const radio of form.querySelectorAll("[name=size]")) radio.addEventListener("change",invalidate);
-      form.addEventListener("change",()=>{result.hidden=true;});
+      function updateSubtotal() {
+        shop.querySelector("[data-subtotal]").textContent=new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(69*Number(form.querySelector("[name=quantity]").value));
+      }
+      form.addEventListener("change",()=>{result.hidden=true;updateSubtotal();});
       form.addEventListener("submit",event=>{
         event.preventDefault();
         const data=new FormData(form);
         if (orderButton.disabled || !validate() || !form.reportValidity() || !sizes.has(data.get("size")) || !quantities.has(data.get("quantity"))) return;
+        if (!addToCart({product:"team-jacket",size:data.get("size"),name:name(),quantity:Number(data.get("quantity")),preview_id:selectedRender?.id || ""})) return;
         shop.querySelector("[data-order-size]").textContent=data.get("size");
         shop.querySelector("[data-order-quantity]").textContent=data.get("quantity");
         shop.querySelector("[data-order-name]").textContent=name()||"None";
         result.hidden=false;
       });
       shop.querySelector("[data-reset-order]").addEventListener("click",()=>{
-        form.reset();invalidate();resetGallery();form.querySelector("[name=size]").focus();
+        form.reset();invalidate();resetGallery();updateSubtotal();form.querySelector("[name=size]").focus();
       });
       validate();form.inert=false;refreshOrder();connect();
     }
