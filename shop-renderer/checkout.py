@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -93,17 +94,33 @@ class StripeTest:
         self.webhook = env.get("STRIPE_TEST_WEBHOOK_SECRET", "")
         self.price_ids = {product: env.get(key, "") for product, key in PRICE_ENV.items()}
         self.client = None
-        if self.connected():
+        issues = self.configuration_issues()
+        if issues:
+            logging.getLogger(__name__).warning("Stripe sandbox configuration invalid: %s", ", ".join(issues))
+        else:
             self.client = stripe_sdk.StripeClient(
                 self.secret, stripe_version="2026-12-16.endive", max_network_retries=1,
                 http_client=stripe_sdk.RequestsClient(timeout=18))
 
+    def configuration_issues(self):
+        # Names only: never disclose environment values or even partial credentials.
+        issues = []
+        for name, value, prefix in (
+            ("STRIPE_TEST_SECRET_KEY", self.secret, "rk_test_"),
+            ("STRIPE_TEST_PUBLISHABLE_KEY", self.public, "pk_test_"),
+            ("STRIPE_TEST_WEBHOOK_SECRET", self.webhook, "whsec_"),
+        ):
+            if not value.startswith(prefix) or len(value) < 20:
+                issues.append(name)
+        for product, value in self.price_ids.items():
+            if not re.fullmatch(r"price_[A-Za-z0-9]{10,200}", value):
+                issues.append(PRICE_ENV[product])
+        if len(set(self.price_ids.values())) != len(PRICES):
+            issues.append("sandbox Price IDs must be distinct")
+        return issues
+
     def connected(self):
-        return (self.secret.startswith("rk_test_")
-                and self.public.startswith("pk_test_") and self.webhook.startswith("whsec_")
-                and min(len(self.secret), len(self.public), len(self.webhook)) >= 20
-                and all(re.fullmatch(r"price_[A-Za-z0-9]{10,200}", x) for x in self.price_ids.values())
-                and len(set(self.price_ids.values())) == len(PRICES))
+        return not self.configuration_issues()
 
     def price_id(self, product):
         return self.price_ids[product]
