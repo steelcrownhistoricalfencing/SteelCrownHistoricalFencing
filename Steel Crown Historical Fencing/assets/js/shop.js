@@ -91,7 +91,10 @@
           const label=document.createElement("span"); label.textContent=image.label || "Jacket";
           button.append(thumb,label); gallery.append(button);
         }
-        selectPhoto((personalized && Array.from(gallery.querySelectorAll("button")).find(b=>/back/i.test(b.getAttribute("aria-label")) && /men|ghost|flat/i.test(b.getAttribute("aria-label")))) || (personalized && Array.from(gallery.querySelectorAll("button")).find(b=>/back/i.test(b.getAttribute("aria-label")))) || gallery.querySelector("button"));
+        const views=Array.from(gallery.querySelectorAll("button"));
+        const bestBack=views.find(b=>/men|model/i.test(b.getAttribute("aria-label")) && /back/i.test(b.getAttribute("aria-label")))
+          || views.find(b=>/^back$/i.test(b.getAttribute("aria-label"))) || views.find(b=>/back/i.test(b.getAttribute("aria-label")));
+        selectPhoto((personalized && bestBack) || views[0]);
         caption.textContent=personalized
           ? "Personalized mockup rendered by Printful using the configured print artwork."
           : "Original product template rendered by Printful. Any sample lettering is part of the template.";
