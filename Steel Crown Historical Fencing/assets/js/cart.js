@@ -198,8 +198,12 @@
       throw new Error("Unexpected test session.");
     const sdk=await stripe.initCheckoutFormSdk({clientSecret:session.client_secret,
       appearance:{theme:document.body.getAttribute("data-md-color-scheme")==="slate"?"night":"stripe"}});
-    const form=sdk.createForm({features:{amountSummary:{expanded:"always"},expressCheckout:{
-      paymentMethods:{amazonPay:"never",applePay:"never",googlePay:"never",klarna:"never",link:"never",paypal:"never"}}}});
+    // StripeCheckoutFormOptions.expressCheckout is a top-level option,
+    // separate from features. Disable express wallets for address-dependent rates.
+    const form=sdk.createForm({
+      features:{amountSummary:{expanded:"always"}},
+      expressCheckout:{paymentMethods:{amazonPay:"never",applePay:"never",googlePay:"never",klarna:"never",link:"never",paypal:"never"}}
+    });
     if(!root.isConnected){form.destroy();return;}
     clearEmbedded();currentEmbedded=form;
     form.mount("#sc-stripe-checkout");
