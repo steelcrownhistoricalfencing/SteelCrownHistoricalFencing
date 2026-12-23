@@ -6,9 +6,9 @@ hide:
   - navigation
 ---
 
-<div class="sc-shop sc-product-page" data-sc-shop data-product="team-jacket" data-preview-api="https://steel-crown-printful-preview.onrender.com" markdown="0">
-  <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Team Jacket</span></nav>
-  <p class="sc-shop-notice"><strong>Preview store</strong> · Try your design. Payments and shipping are disabled.</p>
+<div class="sc-shop sc-product-page" data-sc-shop data-product="team-jacket" data-price-cents="6900" data-preview-api="https://steel-crown-printful-preview.onrender.com" markdown="0">
+  <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Team Jacket</span><a class="sc-cart-link" href="../cart/">Cart <span data-cart-count>0</span></a></nav>
+  <p class="sc-shop-notice"><strong>Test store</strong> · No real payments or shipments.</p>
   <div class="sc-shop-grid">
     <section class="sc-shop-gallery" aria-label="Jacket photography">
       <div class="sc-shop-stage">
@@ -27,6 +27,7 @@ hide:
       <h1 id="sc-shop-product-name">Steel Crown Team Jacket</h1>
       <p class="sc-shop-product-type">Unisex all-over print bomber jacket</p>
       <p class="sc-shop-product-description">Black zip-up bomber with the crown on the chest, the Steel Crown emblem on the back, and your choice of personalized lettering.</p>
+      <p class="sc-product-price">$69.00 <span>USD</span></p>
       <div class="sc-product-meta"><span>Black</span><span>Regular unisex fit</span><span>Made to order</span></div>
       <form class="sc-shop-form" autocomplete="off" inert>
         <fieldset class="sc-shop-field">
@@ -57,23 +58,24 @@ hide:
           </select>
         </div>
         <div class="sc-shop-total">
-          <span>Price</span><strong>To be announced</strong>
+          <span>Merchandise subtotal</span><strong data-subtotal>$69.00</strong>
         </div>
-        <button type="submit" class="sc-shop-test-button" disabled>Create test order</button>
-        <p class="sc-order-note" data-order-note>This creates a local simulation only. No payment details are required.</p>
+        <button type="submit" class="sc-shop-test-button" disabled>Add to test cart</button>
+        <p class="sc-order-note" data-order-note>Test cart only. Shipping and taxes are not included.</p>
+        <p class="sc-order-note sc-cart-error" data-cart-error role="alert" hidden></p>
         <div class="sc-shop-test-result" role="status" aria-live="polite" hidden>
-          <strong>Test order created</strong>
+          <strong>Added to your test cart</strong>
           <dl>
             <dt>Product</dt><dd>Steel Crown Team Jacket</dd>
             <dt>Size</dt><dd data-order-size></dd>
             <dt>Quantity</dt><dd data-order-quantity></dd>
             <dt>Name on back</dt><dd data-order-name></dd>
           </dl>
-          <p>This is an on-screen simulation. No payment, shipment, or Printful order has been created.</p>
-          <button type="button" data-reset-order>Start another test</button>
+          <p>No payment or shipment has been created. <a href="../cart/">View cart →</a></p>
+          <button type="button" data-reset-order>Continue shopping</button>
         </div>
       </form>
-      <noscript><p>Enable JavaScript to request a Printful preview and try a simulated order.</p></noscript>
+      <noscript><p>Enable JavaScript to request a Printful preview and add a product to the test cart.</p></noscript>
       <div class="sc-product-details">
         <details id="jacket-size-guide">
           <summary>Size &amp; fit</summary>
@@ -84,7 +86,7 @@ hide:
           <p class="sc-detail-source"><a href="https://printful-demo-store.myshopify.com/products/all-over-print-unisex-bomber-jacket-1" target="_blank" rel="noopener noreferrer">Printful's published size chart</a> · <a href="https://www.printful.com/custom/products/all/all-over-print-bomber-jacket" target="_blank" rel="noopener noreferrer">Manufacturer product guide</a></p>
         </details>
         <details><summary>Fabric &amp; construction</summary><ul><li>Polyester outer fabric with a soft brushed-fleece interior</li><li>250 g/m² nominal fabric weight</li><li>Full-length YKK zip and two matching fabric pockets</li><li>All-over printed, cut-and-sewn construction</li></ul><p class="sc-detail-source">Product specifications from <a href="https://www.printful.com/custom/products/all/all-over-print-bomber-jacket" target="_blank" rel="noopener noreferrer">Printful</a>. Follow the care label on the finished garment.</p></details>
-        <details><summary>Personalization &amp; delivery</summary><p>Choose your size and enter your last name to request real Printful photos. The generated images are a digital preview, not a guarantee of exact print color or placement. Leave the name blank to request the original template preview. Production artwork, pricing, shipping estimates and checkout will be confirmed before orders open.</p></details>
+        <details><summary>Personalization &amp; delivery</summary><p>Choose your size and enter your last name to request real Printful photos. The generated images are a digital preview, not a guarantee of exact print color or placement. Leave the name blank to request the original template preview. Production artwork, shipping estimates and tax will be confirmed before real orders open.</p></details>
       </div>
     </section>
   </div>

@@ -1,4 +1,4 @@
-"""Printful mockup-only API. No payment, order or fulfillment endpoints."""
+"""Printful preview and Stripe test-only API. No live payment or fulfillment."""
 import io
 import json
 import logging
@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 
 from PIL import Image, ImageDraw, ImageFont
+from checkout import Checkout, CheckoutError
 
 LOG = logging.getLogger("gunicorn.error")
 
@@ -475,8 +476,16 @@ class Renderer:
             self.clean()
             return self.jobs.get(key,{}).get("art",{}).get(placement)
 
-def application_factory(renderer=None):
+    def approved_preview(self,size,name,key):
+        with self.lock:
+            self.clean()
+            job = self.jobs.get(key, {})
+            return (job.get("status") == "completed" and job.get("design") == (size,name)
+                    and job.get("revision") == TEMPLATE_REVISION)
+
+def application_factory(renderer=None, checkout=None):
     renderer = renderer or Renderer()
+    checkout = checkout or Checkout(renderer)
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
@@ -503,6 +512,24 @@ def application_factory(renderer=None):
                                  "mode":"preview_only"})
             if method == "OPTIONS" and path.startswith("/api/"):
                 return send(204,b"") if origin in ORIGINS else send(403,{"error":"Origin not allowed"})
+            if method == "GET" and path == "/api/checkout/config":
+                return send(200,checkout.config())
+            if method == "POST" and path in {"/api/cart/quote","/api/checkout/session","/api/checkout/status","/api/stripe/webhook"}:
+                if path != "/api/stripe/webhook" and origin not in ORIGINS:
+                    return send(403,{"error":"Origin not allowed"})
+                length = int(environ.get("CONTENT_LENGTH") or 0)
+                limit = 256 * 1024 if path == "/api/stripe/webhook" else 8192
+                if not 0 < length <= limit or "application/json" not in environ.get("CONTENT_TYPE",""):
+                    return send(400,{"error":"Invalid checkout request"})
+                raw = environ["wsgi.input"].read(length)
+                if path == "/api/stripe/webhook":
+                    return send(200,checkout.webhook(raw,environ.get("HTTP_STRIPE_SIGNATURE","")))
+                data = json.loads(raw)
+                if path == "/api/cart/quote":
+                    return send(200,checkout.quote(data))
+                if path == "/api/checkout/session":
+                    return send(200,checkout.create(data,origin))
+                return send(200,checkout.status(data))
             if method == "POST" and path == "/api/previews":
                 if origin not in ORIGINS:
                     return send(403,{"error":"Origin not allowed"})
@@ -524,7 +551,7 @@ def application_factory(renderer=None):
                 if content:
                     return send(200,content,"image/png")
             return send(404,{"error":"Not found"})
-        except ApiError as e:
+        except (ApiError, CheckoutError) as e:
             return send(e.code,{"error":e.message})
         except (ValueError, TypeError, KeyError, AttributeError, OSError):
             return send(400,{"error":"Invalid request or incomplete jacket configuration."})

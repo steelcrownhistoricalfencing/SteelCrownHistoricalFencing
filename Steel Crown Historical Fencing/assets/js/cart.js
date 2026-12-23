@@ -1,0 +1,238 @@
+/* Tab-scoped test cart. Stripe payment details never enter this script. */
+(() => {
+  "use strict";
+  const api="https://steel-crown-printful-preview.onrender.com";
+  const prices={"team-jacket":6900,"dad-hat":1950};
+  const titles={"team-jacket":"Team Jacket","dad-hat":"Dad Hat"};
+  const base="/shop/";
+  // The checkout document has its own CSP. Never load it as an instant
+  // navigation fragment; require full navigation in either direction.
+  window.addEventListener("click",event=>{
+    const anchor=event.target.closest?.("a[href]");
+    if(!anchor||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||anchor.target||anchor.hasAttribute("download"))return;
+    const target=new URL(anchor.href,location.href);
+    if(target.origin!==location.origin)return;
+    const checkout=/^\/shop\/checkout\/?$/;
+    if(checkout.test(target.pathname)||checkout.test(location.pathname)){
+      if(target.pathname===location.pathname&&target.search===location.search&&target.hash)return;
+      event.preventDefault();event.stopImmediatePropagation();location.assign(target.href);
+    }
+  },true);
+  const cartKey="sc_cart_v1", attemptKey="sc_attempt_v1";
+  const money=cents=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(cents/100);
+  const total=items=>items.reduce((sum,line)=>sum+prices[line.product]*line.quantity,0);
+  const count=items=>items.reduce((sum,line)=>sum+line.quantity,0);
+  const identity=item=>JSON.stringify([item.product,item.size||"",item.name||"",item.color||""]);
+  const valid=item=>item && Number.isInteger(item.quantity) && item.quantity>=1 && item.quantity<=5 &&
+    (item.product==="dad-hat" && ["Black","Dark Grey"].includes(item.color) ||
+     item.product==="team-jacket" && ["XS","S","M","L","XL","2XL","3XL"].includes(item.size) &&
+     typeof item.name==="string" && Array.from(item.name).length<=18 && (item.name==="" || /^\p{L}[\p{L}\p{M} .’'\-]*$/u.test(item.name)) &&
+     typeof item.preview_id==="string" && (!item.preview_id || /^[A-Za-z0-9_-]{32}$/.test(item.preview_id)) && (!item.name || item.preview_id));
+  function read() {
+    try {
+      const items=JSON.parse(sessionStorage.getItem(cartKey)||"[]");
+      return Array.isArray(items) && items.length<=10 && items.every(valid) && count(items)<=20 ? items : [];
+    } catch (_) { return []; }
+  }
+  function updateCount() {
+    for (const badge of document.querySelectorAll("[data-cart-count]")) badge.textContent=String(count(read()));
+  }
+  function write(items, preserveAttempt=false) {
+    try { sessionStorage.setItem(cartKey,JSON.stringify(items)); if(!preserveAttempt)sessionStorage.removeItem(attemptKey); }
+    catch (_) { throw new Error("Your browser blocked the test cart. Enable session storage to continue."); }
+    updateCount();
+  }
+  function add(item) {
+    if (!valid(item)) throw new Error("Select valid product options and generate the named preview first.");
+    const items=read(), existing=items.find(line=>identity(line)===identity(item));
+    if (existing) {
+      if (existing.quantity+item.quantity>5) throw new Error("Maximum 5 of each configuration. Review your cart to change quantity.");
+      existing.quantity+=item.quantity;
+      if (item.preview_id) existing.preview_id=item.preview_id;
+    } else {
+      if (items.length>=10) throw new Error("The test cart supports up to 10 different configurations.");
+      items.push(item);
+    }
+    if (count(items)>20) throw new Error("The test cart supports up to 20 items.");
+    write(items);
+  }
+  window.SteelCrownCart={add};
+  async function request(path,body) {
+    const opts={cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"};
+    if (body!==undefined) Object.assign(opts,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const response=await fetch(api+path,opts);
+    const data=await response.json();
+    if (!response.ok) throw new Error(data.error || "Test checkout is temporarily unavailable.");
+    return data;
+  }
+  const element=(tag,klass,text)=>{
+    const node=document.createElement(tag); if(klass) node.className=klass;
+    if(text!==undefined) node.textContent=text; return node;
+  };
+  function specification(item) {
+    return item.product==="dad-hat" ? item.color+" · Adjustable" :
+      "Black · "+item.size+" · "+(item.name ? "Name: "+item.name : "No name");
+  }
+  function imageFor(item) {
+    return item.product==="team-jacket" ? "team-jacket-front-hd.webp" :
+      item.color==="Black" ? "dad-hat-black-left-front.webp" : "dad-hat-dark-grey-left-front.webp";
+  }
+  function linkTo(item) {
+    const a=element("a",null,titles[item.product]);a.href=base+item.product+"/";return a;
+  }
+  function initCart(root) {
+    let revision=0;
+    const list=root.querySelector("[data-cart-items]"), next=root.querySelector("[data-cart-next]"),
+      status=root.querySelector("[data-quote-status]");
+    async function render() {
+      const items=read(), version=++revision;
+      list.replaceChildren();next.hidden=true;
+      root.querySelector("[data-cart-description]").textContent=count(items)+" "+(count(items)===1?"item":"items");
+      root.querySelector("[data-cart-total]").textContent=money(total(items));
+      status.textContent="";
+      if(!items.length) {
+        const empty=element("div","sc-cart-empty");empty.append(element("h2",null,"Your cart is empty"),element("p",null,"Choose a jacket or hat to start your test order."));
+        const a=element("a","sc-checkout-action","Explore apparel");a.href=base;empty.append(a);list.append(empty);return;
+      }
+      for (const [index,item] of items.entries()) {
+        const row=element("article","sc-cart-row");
+        const photo=element("img","sc-cart-thumb");photo.src="/assets/shop/"+imageFor(item);photo.alt=titles[item.product];photo.width=140;photo.height=140;
+        const info=element("div","sc-cart-info");const heading=element("h2");heading.append(linkTo(item));
+        info.append(heading,element("p","sc-cart-spec",specification(item)),element("p","sc-cart-unit",money(prices[item.product])+" each"));
+        const controls=element("div","sc-cart-controls");
+        const label=element("label","sc-cart-qty-label","Qty ");
+        const qty=element("select","sc-cart-qty");qty.setAttribute("aria-label","Quantity of "+titles[item.product]+", "+specification(item));
+        for(let n=1;n<=5;n++){const opt=element("option",null,String(n));opt.value=String(n);opt.selected=n===item.quantity;qty.append(opt);}
+        qty.addEventListener("change",()=>{
+          const updated=read();updated[index].quantity=Number(qty.value);
+          if(count(updated)>20){qty.value=String(item.quantity);status.textContent="Maximum 20 items in a test cart.";return;}
+          try {write(updated);render();}catch(e){status.textContent=e.message;qty.value=String(item.quantity);}
+        });
+        label.append(qty);
+        const remove=element("button","sc-cart-remove","Remove");remove.type="button";
+        remove.setAttribute("aria-label","Remove "+titles[item.product]+", "+specification(item));
+        remove.addEventListener("click",()=>{try{const updated=read();updated.splice(index,1);write(updated);render();}catch(e){status.textContent=e.message;}});
+        controls.append(label,remove);info.append(controls);
+        row.append(photo,info,element("strong","sc-cart-line-total",money(item.quantity*prices[item.product])));list.append(row);
+      }
+      status.textContent="Checking merchandise prices…";
+      try {
+        const quote=await request("/api/cart/quote",{items});
+        if(!root.isConnected||version!==revision)return;
+        root.querySelector("[data-cart-total]").textContent=money(quote.total);
+        status.textContent="Merchandise prices verified.";
+        next.hidden=false;
+      } catch(e) {
+        if(root.isConnected&&version===revision) status.textContent="Unable to verify the cart. "+e.message+" Refresh to retry.";
+      }
+    }
+    render();
+  }
+  function randomHex(bytes) { return Array.from(crypto.getRandomValues(new Uint8Array(bytes)),b=>b.toString(16).padStart(2,"0")).join(""); }
+  function getAttempt(items) {
+    const fingerprint=JSON.stringify(items);
+    let prior;
+    try {prior=JSON.parse(sessionStorage.getItem(attemptKey)||"null");}catch(_){}
+    if(prior && prior.fingerprint===fingerprint && /^[a-f0-9]{64}$/.test(prior.access_token) && /^[a-f0-9]{32}$/.test(prior.attempt))return prior;
+    const attempt={fingerprint,access_token:randomHex(32),attempt:randomHex(16)};
+    sessionStorage.setItem(attemptKey,JSON.stringify(attempt));return attempt;
+  }
+  let stripeLoad;
+  function loadStripe() {
+    if(!stripeLoad) stripeLoad=new Promise((resolve,reject)=>{
+      const script=document.createElement("script");script.src="https://js.stripe.com/endive/stripe.js";script.async=true;
+      script.onload=()=>typeof window.Stripe==="function"?resolve():reject(new Error("Stripe could not load."));
+      script.onerror=()=>reject(new Error("Stripe could not load. Try refreshing this page."));
+      document.head.append(script);
+    }).catch(e=>{stripeLoad=null;throw e;});
+    return stripeLoad;
+  }
+  let currentEmbedded=null;
+  function clearEmbedded() {
+    if(currentEmbedded){try{currentEmbedded.destroy();}catch(_){}currentEmbedded=null;}
+  }
+  async function initCheckout(root) {
+    const items=read(), review=root.querySelector("[data-checkout-review]"),
+      status=root.querySelector("[data-checkout-status]"), start=root.querySelector("[data-start-checkout]");
+    const sid=new URLSearchParams(location.search).get("session_id");
+    if(sid) {
+      review.hidden=true;
+      status.textContent="Verifying your test payment with Stripe…";
+      let attempt;
+      try {attempt=JSON.parse(sessionStorage.getItem(attemptKey)||"null");}catch(_){}
+      if(!attempt || !/^cs_test_[A-Za-z0-9]{10,200}$/.test(sid)) {
+        status.textContent="This test checkout is not available in this tab. No order will be created.";return;
+      }
+      try {
+        for(let i=0;i<4;i++){
+          const result=await request("/api/checkout/status",{session_id:sid,access_token:attempt.access_token});
+          if(!root.isConnected)return;
+          if(result.paid && result.recorded) {
+            status.textContent="Test payment confirmed: "+money(result.total)+". No real money was charged and no order or shipment was created.";
+            if(attempt.fingerprint===JSON.stringify(read()))write([],true);
+            // Keep the access token for refreshing the confirmed test result.
+            return;
+          }
+          if(!result.paid){
+            if(result.status==="complete"){
+              status.textContent="Test payment was submitted but is not confirmed paid. No order or shipment has been created.";
+            }else{
+              status.textContent=result.status==="expired"?"This test checkout expired. Return to the cart to start again.":"Test payment is not complete. Return to your cart to continue.";
+            }return;}
+          status.textContent="Stripe reports a successful test payment. Waiting for the signed webhook confirmation…";
+          await new Promise(resolve=>setTimeout(resolve,2000));
+        }
+        status.textContent="Stripe reports a successful test payment; webhook confirmation is still pending. No order or shipment was created. Refresh to check again.";
+      }catch(e){status.textContent=e.message+" No order or shipment was created.";}
+      return;
+    }
+    if(!items.length){review.hidden=true;status.textContent="Your cart is empty. Add a product to start a test checkout.";return;}
+    for(const item of items){
+      const line=element("div","sc-cart-summary-row");line.append(element("span",null,item.quantity+" × "+titles[item.product]+" · "+specification(item)),
+        element("strong",null,money(item.quantity*prices[item.product])));root.querySelector("[data-checkout-lines]").append(line);
+    }
+    root.querySelector("[data-checkout-total]").textContent=money(total(items));
+    let config;
+    try {
+      const quote=await request("/api/cart/quote",{items});
+      config=await request("/api/checkout/config");
+      if(!root.isConnected)return;
+      root.querySelector("[data-checkout-total]").textContent=money(quote.total);
+      if(config.mode!=="test_only"||!config.connected||!/^pk_test_/.test(config.publishable_key||"")){
+        status.textContent="Stripe test checkout is awaiting account setup. You can still build and edit your cart. No payments are enabled.";return;
+      }
+      status.textContent="Stripe test mode is available. Use only a Stripe test card and fictional details.";
+      start.disabled=false;
+    }catch(e){status.textContent="Unable to verify test checkout. "+e.message;return;}
+    start.addEventListener("click",async()=>{
+      start.disabled=true;status.textContent="Opening Stripe's secure test form…";
+      try{
+        const attempt=getAttempt(items);
+        await loadStripe();
+        if(!root.isConnected)return;
+        const stripe=window.Stripe(config.publishable_key);
+        const checkout=await stripe.createEmbeddedCheckoutPage({fetchClientSecret:async()=>{
+          const result=await request("/api/checkout/session",{items,access_token:attempt.access_token,attempt:attempt.attempt});
+          if(!/^cs_test_/.test(result.session_id||"")||typeof result.client_secret!=="string")throw new Error("Unexpected test session.");
+          return result.client_secret;
+        }});
+        if(!root.isConnected){checkout.destroy();return;}
+        clearEmbedded();currentEmbedded=checkout;
+        checkout.mount("#sc-stripe-checkout");
+        start.hidden=true;status.textContent="Secure Stripe test form · No real charges.";
+      }catch(e){if(root.isConnected){status.textContent=e.message||"Could not start test checkout.";start.disabled=false;}}
+    });
+  }
+  function init() {
+    updateCount();
+    const checkout=document.querySelector("[data-sc-checkout]");
+    if(!checkout)clearEmbedded();
+    for(const root of document.querySelectorAll("[data-sc-cart],[data-sc-checkout]")) {
+      if(root.dataset.initialized)continue;
+      root.dataset.initialized="true";
+      if(root.hasAttribute("data-sc-cart"))initCart(root);else {clearEmbedded();initCheckout(root);}
+    }
+  }
+  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init,{once:true});else init();
+  if(typeof document$!=="undefined"&&typeof document$.subscribe==="function")document$.subscribe(init);
+})();
