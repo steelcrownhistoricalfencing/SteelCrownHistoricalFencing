@@ -16,6 +16,7 @@ from urllib.error import HTTPError, URLError
 
 from PIL import Image, ImageDraw, ImageFont
 from checkout import Checkout, CheckoutError
+from shipping import ShippingQuotes
 
 LOG = logging.getLogger("gunicorn.error")
 
@@ -483,9 +484,10 @@ class Renderer:
             return (job.get("status") == "completed" and job.get("design") == (size,name)
                     and job.get("revision") == TEMPLATE_REVISION)
 
-def application_factory(renderer=None, checkout=None):
+def application_factory(renderer=None, checkout=None, shipping=None):
     renderer = renderer or Renderer()
     checkout = checkout or Checkout(renderer)
+    shipping = shipping or ShippingQuotes(renderer)
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
@@ -514,7 +516,7 @@ def application_factory(renderer=None, checkout=None):
                 return send(204,b"") if origin in ORIGINS else send(403,{"error":"Origin not allowed"})
             if method == "GET" and path == "/api/checkout/config":
                 return send(200,checkout.config())
-            if method == "POST" and path in {"/api/cart/quote","/api/checkout/session","/api/checkout/status","/api/stripe/webhook"}:
+            if method == "POST" and path in {"/api/cart/quote","/api/shipping/quote","/api/checkout/session","/api/checkout/status","/api/stripe/webhook"}:
                 if path != "/api/stripe/webhook" and origin not in ORIGINS:
                     return send(403,{"error":"Origin not allowed"})
                 length = int(environ.get("CONTENT_LENGTH") or 0)
@@ -525,6 +527,8 @@ def application_factory(renderer=None, checkout=None):
                 if path == "/api/stripe/webhook":
                     return send(200,checkout.webhook(raw,environ.get("HTTP_STRIPE_SIGNATURE","")))
                 data = json.loads(raw)
+                if path == "/api/shipping/quote":
+                    return send(200,shipping.quote(data))
                 if path == "/api/cart/quote":
                     return send(200,checkout.quote(data))
                 if path == "/api/checkout/session":

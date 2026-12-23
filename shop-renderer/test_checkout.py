@@ -40,7 +40,7 @@ class FakeStripe:
                           "amount_total":10800,"amount_subtotal":10800,
                           "metadata":dict(fields["metadata"])}
         elif method=="POST":
-            self.session["metadata"]["sc_test_recorded"]="1"
+            self.session["metadata"].update(fields["metadata"])
         return self.session
 
 class CheckoutTests(unittest.TestCase):
@@ -111,7 +111,10 @@ class CheckoutTests(unittest.TestCase):
         self.checkout.webhook(raw,sig)
         updates=[r for r in self.stripe.calls if r[0]=="POST" and r[1].endswith(SID)]
         self.assertEqual(len(updates),1)
-        self.assertEqual(updates[0][2],{"metadata":{"sc_test_recorded":"1"}})
+        self.assertEqual(updates[0][2],{"metadata":{
+            "sc_test_recorded":"1", "sc_fulfillment":"sandbox_review_only",
+            "sc_draft_ref":"sc-"+hashlib.sha256(SID.encode()).hexdigest()[:24],
+            "sc_artwork":"jacket_production_art_required"}})
         self.assertTrue(self.checkout.status({"session_id":SID,"access_token":TOKEN})["recorded"])
     def test_late_failure_does_not_undo_verified_paid(self):
         self.create()

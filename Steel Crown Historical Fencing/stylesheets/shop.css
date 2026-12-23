@@ -419,3 +419,14 @@
   .md-typeset .sc-cart-row {grid-template-columns:3.45rem minmax(0,1fr) auto;gap:.55rem;}
   .md-typeset .sc-cart-summary,.md-typeset .sc-checkout-review {padding:.85rem;}
 }
+
+/* Read-only shipping estimates for the test cart. */
+.md-typeset .sc-shipping-form {display:grid;gap:.3rem;padding:.9rem 0;border-bottom:1px solid var(--shop-line);font-size:.74rem}
+.md-typeset .sc-shipping-form h3 {font-size:.84rem;margin:0;font-weight:700}
+.md-typeset .sc-shipping-form label {font-weight:600;margin-top:.25rem}
+.md-typeset .sc-shipping-form input,.md-typeset .sc-shipping-form select {min-width:0;width:100%;padding:.45rem .55rem;border:1px solid var(--shop-line);border-radius:.25rem;background:var(--md-default-bg-color);color:var(--md-default-fg-color);font:inherit}
+.md-typeset .sc-shipping-form button {margin-top:.5rem;min-height:2rem;padding:.35rem .55rem;border:1px solid var(--shop-accent);border-radius:.28rem;color:var(--md-default-fg-color);font-weight:700;cursor:pointer}
+.md-typeset .sc-shipping-form button:disabled {opacity:.5;cursor:wait}
+.md-typeset .sc-shipping-form .sc-cart-note {margin:.25rem 0}
+.md-typeset .sc-shipping-option {padding:.25rem 0;border-top:1px solid var(--shop-line)}
+.md-typeset .sc-shipping-option .sc-cart-summary-row {border:0;padding:.25rem 0}

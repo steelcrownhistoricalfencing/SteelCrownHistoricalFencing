@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import threading
@@ -93,17 +94,33 @@ class StripeTest:
         self.webhook = env.get("STRIPE_TEST_WEBHOOK_SECRET", "")
         self.price_ids = {product: env.get(key, "") for product, key in PRICE_ENV.items()}
         self.client = None
-        if self.connected():
+        issues = self.configuration_issues()
+        if issues:
+            logging.getLogger(__name__).warning("Stripe sandbox configuration invalid: %s", ", ".join(issues))
+        else:
             self.client = stripe_sdk.StripeClient(
                 self.secret, stripe_version="2026-12-16.endive", max_network_retries=1,
                 http_client=stripe_sdk.RequestsClient(timeout=18))
 
+    def configuration_issues(self):
+        # Names only: never disclose environment values or even partial credentials.
+        issues = []
+        for name, value, prefix in (
+            ("STRIPE_TEST_SECRET_KEY", self.secret, "rk_test_"),
+            ("STRIPE_TEST_PUBLISHABLE_KEY", self.public, "pk_test_"),
+            ("STRIPE_TEST_WEBHOOK_SECRET", self.webhook, "whsec_"),
+        ):
+            if not value.startswith(prefix) or len(value) < 20:
+                issues.append(name)
+        for product, value in self.price_ids.items():
+            if not re.fullmatch(r"price_[A-Za-z0-9]{10,200}", value):
+                issues.append(PRICE_ENV[product])
+        if len(set(self.price_ids.values())) != len(PRICES):
+            issues.append("sandbox Price IDs must be distinct")
+        return issues
+
     def connected(self):
-        return (self.secret.startswith("rk_test_")
-                and self.public.startswith("pk_test_") and self.webhook.startswith("whsec_")
-                and min(len(self.secret), len(self.public), len(self.webhook)) >= 20
-                and all(re.fullmatch(r"price_[A-Za-z0-9]{10,200}", x) for x in self.price_ids.values())
-                and len(set(self.price_ids.values())) == len(PRICES))
+        return not self.configuration_issues()
 
     def price_id(self, product):
         return self.price_ids[product]
@@ -267,9 +284,20 @@ class Checkout:
             raise CheckoutError(409, "Test checkout amount mismatch.")
         if session.get("status") == "complete" and session.get("payment_status") == "paid":
             if (session.get("metadata") or {}).get("sc_test_recorded") != "1":
-                # The only post-payment mutation is an idempotent test record
-                # in Stripe. No Printful order, shipment, email or live charge.
+                # Record a deterministic review reference with the verified order
+                # specifications already stored in Stripe. This is NOT a Printful
+                # draft order; no customer address or production art has been approved.
+                meta = session["metadata"]
+                lines = [json.loads(meta[key]) for key in sorted(meta)
+                         if re.fullmatch(r"sc_line_[0-9]", key)]
+                artwork = ("jacket_production_art_required" if any(
+                    line["product"] == "team-jacket" for line in lines)
+                    else "hat_synced_art_review_required")
                 self.stripe.call("POST", "/v1/checkout/sessions/" + session["id"],
-                                 {"metadata": {"sc_test_recorded": "1"}},
+                                 {"metadata": {
+                                     "sc_test_recorded": "1",
+                                     "sc_draft_ref": "sc-" + digest(session["id"])[:24],
+                                     "sc_fulfillment": "sandbox_review_only",
+                                     "sc_artwork": artwork}},
                                  "sc-test-record-" + session["id"])
         return {"received": True}

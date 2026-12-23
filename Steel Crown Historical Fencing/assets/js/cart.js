@@ -84,8 +84,47 @@
     let revision=0;
     const list=root.querySelector("[data-cart-items]"), next=root.querySelector("[data-cart-next]"),
       status=root.querySelector("[data-quote-status]");
+    const shipping=root.querySelector("[data-shipping-form]"),
+      shippingStatus=root.querySelector("[data-shipping-status]"),
+      shippingRates=root.querySelector("[data-shipping-rates]"),
+      shippingSubmit=root.querySelector("[data-shipping-submit]");
+    let shippingRevision=0;
+    const states="AL:Alabama|AK:Alaska|AZ:Arizona|AR:Arkansas|CA:California|CO:Colorado|CT:Connecticut|DE:Delaware|DC:District of Columbia|FL:Florida|GA:Georgia|HI:Hawaii|ID:Idaho|IL:Illinois|IN:Indiana|IA:Iowa|KS:Kansas|KY:Kentucky|LA:Louisiana|ME:Maine|MD:Maryland|MA:Massachusetts|MI:Michigan|MN:Minnesota|MS:Mississippi|MO:Missouri|MT:Montana|NE:Nebraska|NV:Nevada|NH:New Hampshire|NJ:New Jersey|NM:New Mexico|NY:New York|NC:North Carolina|ND:North Dakota|OH:Ohio|OK:Oklahoma|OR:Oregon|PA:Pennsylvania|RI:Rhode Island|SC:South Carolina|SD:South Dakota|TN:Tennessee|TX:Texas|UT:Utah|VT:Vermont|VA:Virginia|WA:Washington|WV:West Virginia|WI:Wisconsin|WY:Wyoming";
+    for(const entry of states.split("|")){
+      const [value,name]=entry.split(":");const option=element("option",null,name);
+      option.value=value;shipping.elements.state_code.append(option);
+    }
+    function resetShipping(){
+      ++shippingRevision;shippingRates.replaceChildren();shippingStatus.textContent="";
+      shippingSubmit.disabled=false;
+    }
+    shipping.addEventListener("input",resetShipping);
+    shipping.addEventListener("submit",async event=>{
+      event.preventDefault();resetShipping();
+      const version=shippingRevision, items=read();
+      if(!items.length)return;
+      shippingSubmit.disabled=true;shippingStatus.textContent="Getting Printful shipping rates…";
+      try {
+        const destination={state_code:shipping.elements.state_code.value,
+          zip:shipping.elements.zip.value.trim(),city:shipping.elements.city.value.trim()};
+        const quote=await request("/api/shipping/quote",{items,destination});
+        if(!root.isConnected||version!==shippingRevision)return;
+        if(!quote.estimate_only||quote.currency!=="usd"||quote.merchandise_total!==total(items)||!Array.isArray(quote.rates)||!quote.rates.length)throw Error("Invalid shipping estimate.");
+        for(const rate of quote.rates){
+          const row=element("div","sc-shipping-option");
+          const heading=element("div","sc-cart-summary-row");heading.append(element("span",null,rate.name),element("strong",null,money(rate.amount)));
+          row.append(heading);
+          if(Number.isInteger(rate.min_delivery_days)&&Number.isInteger(rate.max_delivery_days))
+            row.append(element("p","sc-cart-note","Estimated delivery: "+rate.min_delivery_days+"–"+rate.max_delivery_days+" days"));
+          row.append(element("p","sc-cart-note","Estimated total before tax: "+money(rate.estimated_total)));shippingRates.append(row);
+        }
+        shippingStatus.textContent="Current Printful estimate. Final shipping depends on the full delivery address.";
+      }catch(e){if(root.isConnected&&version===shippingRevision)shippingStatus.textContent="Shipping estimate unavailable. "+e.message;}
+      finally{if(root.isConnected&&version===shippingRevision)shippingSubmit.disabled=false;}
+    });
     async function render() {
       const items=read(), version=++revision;
+      resetShipping();shipping.hidden=true;
       list.replaceChildren();next.hidden=true;
       root.querySelector("[data-cart-description]").textContent=count(items)+" "+(count(items)===1?"item":"items");
       root.querySelector("[data-cart-total]").textContent=money(total(items));
@@ -121,7 +160,7 @@
         if(!root.isConnected||version!==revision)return;
         root.querySelector("[data-cart-total]").textContent=money(quote.total);
         status.textContent="Merchandise prices verified.";
-        next.hidden=false;
+        next.hidden=false;shipping.hidden=false;
       } catch(e) {
         if(root.isConnected&&version===revision) status.textContent="Unable to verify the cart. "+e.message+" Refresh to retry.";
       }
