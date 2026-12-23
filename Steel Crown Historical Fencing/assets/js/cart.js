@@ -190,6 +190,79 @@
   function clearEmbedded() {
     if(currentEmbedded){try{currentEmbedded.destroy();}catch(_){}currentEmbedded=null;}
   }
+  async function mountShippingForm(stripe, root, items, attempt, status) {
+    const session=await request("/api/checkout/shipping-session",{
+      items,access_token:attempt.access_token,attempt:attempt.attempt});
+    if(!/^cs_test_[A-Za-z0-9]+$/.test(session.session_id||"")||
+       !session.client_secret?.startsWith(session.session_id+"_secret_"))
+      throw new Error("Unexpected test session.");
+    const sdk=await stripe.initCheckoutFormSdk({clientSecret:session.client_secret,
+      appearance:{theme:document.body.getAttribute("data-md-color-scheme")==="slate"?"night":"stripe"}});
+    const form=sdk.createForm({features:{amountSummary:{expanded:"always"},expressCheckout:{
+      paymentMethods:{amazonPay:"never",applePay:"never",googlePay:"never",klarna:"never",link:"never",paypal:"never"}}}});
+    if(!root.isConnected){form.destroy();return;}
+    clearEmbedded();currentEmbedded=form;
+    form.mount("#sc-stripe-checkout");
+    const result=await sdk.loadActions();
+    if(result.type!=="success") {clearEmbedded();throw new Error("Could not initialize Stripe shipping checkout.");}
+    const actions=result.actions;
+    let latest=null, quotedKey=null, pending=false, attemptedKey=null, confirming=false;
+    const keyFor=address=>JSON.stringify(["country","state","postal_code","city","line1","line2"]
+      .map(k=>String(address[k]||"").normalize("NFC").trim().replace(/\s+/g," ").toLowerCase()));
+    async function update(){
+      if(pending||confirming||!latest||latest.key===attemptedKey||!root.isConnected)return;
+      const current=latest;pending=true;quotedKey=null;attemptedKey=current.key;
+      status.textContent="Calculating actual Printful shipping…";
+      try{
+        let quote;
+        const refreshed=await actions.runServerUpdate(async()=>{
+          quote=await request("/api/checkout/shipping-update",{session_id:session.session_id,
+            access_token:attempt.access_token,shipping_details:{address:current.address}});
+          return quote;
+        });
+        if(refreshed.type!=="success"||!quote||quote.mode!=="test_only"||
+          !Number.isInteger(quote.shipping_amount)||quote.shipping_amount<0||
+          quote.total!==total(items)+quote.shipping_amount)
+          throw new Error("The shipping rate could not be confirmed.");
+        if(latest?.key===current.key){
+          quotedKey=current.key;
+          status.textContent="Shipping: "+money(quote.shipping_amount)+" · Test total: "+money(quote.total)+". No real charges.";
+        }
+      }catch(_){
+        if(latest?.key===current.key)
+          status.textContent="Shipping is unavailable. Edit your address or return to the cart and restart checkout. Payment is blocked.";
+      }finally{
+        pending=false;
+        if(latest&&latest.key!==current.key)update();
+      }
+    }
+    form.on("change",event=>{
+      const address=event.value?.shippingAddress?.address;
+      if(!event.status?.shippingAddress?.complete||!address){
+        if(latest){latest=null;quotedKey=null;attemptedKey=null;
+          status.textContent="Enter a complete US shipping address to calculate shipping.";}
+        return;
+      }
+      const key=keyFor(address);
+      if(latest?.key!==key){latest={key,address:{...address}};quotedKey=null;attemptedKey=null;}
+      update();
+    });
+    form.on("confirm",async event=>{
+      if(confirming)return;
+      if(pending||!latest||quotedKey!==latest.key){
+        status.textContent="Payment blocked until shipping is confirmed. If the form cannot continue, return to cart and restart.";
+        return;
+      }
+      confirming=true;
+      try{
+        const confirmed=await actions.confirm({formConfirmEvent:event});
+        if(confirmed.type==="error")status.textContent="Test payment was not confirmed. Review Stripe's message and try again.";
+      }catch(_){status.textContent="Test payment could not be confirmed. No shipment will be created.";}
+      finally{confirming=false;}
+    });
+    if(!root.isConnected){clearEmbedded();return;}
+    status.textContent="Enter a fictional US shipping address. Shipping is calculated before test payment.";
+  }
   async function initCheckout(root) {
     const items=read(), review=root.querySelector("[data-checkout-review]"),
       status=root.querySelector("[data-checkout-status]"), start=root.querySelector("[data-start-checkout]");
@@ -240,6 +313,8 @@
       if(config.mode!=="test_only"||!config.connected||!/^pk_test_/.test(config.publishable_key||"")){
         status.textContent="Stripe test checkout is awaiting account setup. You can still build and edit your cart. No payments are enabled.";return;
       }
+      if(config.shipping_form===true)
+        root.querySelector("[data-checkout-note]").textContent="Enter a complete fictional US delivery address in Stripe to calculate the actual Printful shipping rate. Sales tax is excluded in this sandbox.";
       status.textContent="Stripe test mode is available. Use only a Stripe test card and fictional details.";
       start.disabled=false;
     }catch(e){status.textContent="Unable to verify test checkout. "+e.message;return;}
@@ -250,6 +325,10 @@
         await loadStripe();
         if(!root.isConnected)return;
         const stripe=window.Stripe(config.publishable_key);
+        if(config.shipping_form===true){
+          await mountShippingForm(stripe,root,items,attempt,status);
+          start.hidden=true;return;
+        }
         const checkout=await stripe.createEmbeddedCheckoutPage({fetchClientSecret:async()=>{
           const result=await request("/api/checkout/session",{items,access_token:attempt.access_token,attempt:attempt.attempt});
           if(!/^cs_test_/.test(result.session_id||"")||typeof result.client_secret!=="string")throw new Error("Unexpected test session.");
