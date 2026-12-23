@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 from PIL import Image, ImageDraw, ImageFont
 from checkout import Checkout, CheckoutError
 from shipping import ShippingQuotes
+from shipping_checkout import update_quote
 
 LOG = logging.getLogger("gunicorn.error")
 
@@ -516,7 +517,7 @@ def application_factory(renderer=None, checkout=None, shipping=None):
                 return send(204,b"") if origin in ORIGINS else send(403,{"error":"Origin not allowed"})
             if method == "GET" and path == "/api/checkout/config":
                 return send(200,checkout.config())
-            if method == "POST" and path in {"/api/cart/quote","/api/shipping/quote","/api/checkout/session","/api/checkout/status","/api/stripe/webhook"}:
+            if method == "POST" and path in {"/api/cart/quote","/api/shipping/quote","/api/checkout/session","/api/checkout/shipping-session","/api/checkout/shipping-update","/api/checkout/status","/api/stripe/webhook"}:
                 if path != "/api/stripe/webhook" and origin not in ORIGINS:
                     return send(403,{"error":"Origin not allowed"})
                 length = int(environ.get("CONTENT_LENGTH") or 0)
@@ -533,6 +534,12 @@ def application_factory(renderer=None, checkout=None, shipping=None):
                     return send(200,checkout.quote(data))
                 if path == "/api/checkout/session":
                     return send(200,checkout.create(data,origin))
+                if path == "/api/checkout/shipping-session":
+                    return send(200, checkout.create(data, origin, shipping_form=True))
+                if path == "/api/checkout/shipping-update":
+                    if not checkout.shipping_form:
+                        raise CheckoutError(503, "Shipping checkout testing is not enabled.")
+                    return send(200, update_quote(checkout, shipping, data))
                 return send(200,checkout.status(data))
             if method == "POST" and path == "/api/previews":
                 if origin not in ORIGINS:

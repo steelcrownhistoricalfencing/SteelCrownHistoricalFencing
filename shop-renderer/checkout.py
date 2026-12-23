@@ -157,19 +157,24 @@ class StripeTest:
 
 
 class Checkout:
-    def __init__(self, renderer, stripe=None, clock=time.time):
+    def __init__(self, renderer, stripe=None, clock=time.time, shipping_form=None):
         self.renderer = renderer
         self.stripe = stripe or StripeTest()
         self.clock = clock
         self.lock = threading.Lock()
         self.requests = deque()
         self.status_requests = deque()
+        self.shipping_lock = threading.Lock()
+        self.shipping_form = (os.environ.get("STRIPE_TEST_SHIPPING_FORM") == "1"
+                              if shipping_form is None else shipping_form)
 
     def config(self):
         connected = self.stripe.connected()
         response = {"mode": "test_only", "connected": connected, "prices": PRICES}
         if connected:
             response["publishable_key"] = self.stripe.public
+            if self.shipping_form:
+                response["shipping_form"] = True
         return response
 
     def quote(self, data):
@@ -187,7 +192,9 @@ class Checkout:
                 raise CheckoutError(429, "Test checkout is busy. Try again in a few minutes.")
             requests.append(now)
 
-    def create(self, data, origin):
+    def create(self, data, origin, shipping_form=False):
+        if shipping_form and not self.shipping_form:
+            raise CheckoutError(503, "Shipping checkout testing is not enabled.")
         if not self.stripe.connected():
             raise CheckoutError(503, "Stripe test checkout is awaiting setup.")
         if origin not in ORIGINS or not isinstance(data, dict) or set(data) != {"items", "access_token", "attempt"}:
@@ -211,6 +218,10 @@ class Checkout:
                   "metadata": {"sc_mode": MARKER, "sc_access": digest(token),
                                "sc_total": str(quote["total"]), "sc_attempt": attempt},
                   "line_items": []}
+        if shipping_form:
+            from shipping_checkout import form_fields, FORM_MARKER
+            fields.update(form_fields())
+            fields["metadata"]["sc_shipping_mode"] = FORM_MARKER
         for i, line in enumerate(quote["lines"]):
             # The exact size and name/color are carried in server-validated
             # metadata, never in the browser-supplied price or production orders.
@@ -219,7 +230,7 @@ class Checkout:
                                          "quantity": line["quantity"]})
             fields["metadata"][f"sc_line_{i}"] = json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
         session = self.stripe.call("POST", "/v1/checkout/sessions", fields,
-                                   "sc-checkout-" + digest(token + attempt))
+                                   ("sc-form-" if shipping_form else "sc-checkout-") + digest(token + attempt))
         sid, secret = session.get("id"), session.get("client_secret")
         if (not valid_token(SESSION, sid) or not isinstance(secret, str)
                 or not secret.startswith(sid + "_secret_") or session.get("livemode") is not False
@@ -236,6 +247,10 @@ class Checkout:
         return session
 
     def check_amount(self, session):
+        from shipping_checkout import is_form, verify_form
+        if is_form(session):
+            paid = session.get("status") == "complete" and session.get("payment_status") == "paid"
+            return verify_form(session, self.stripe.webhook, paid)
         metadata = session.get("metadata") or {}
         total = session.get("amount_total")
         if not (metadata.get("sc_mode") == MARKER and type(total) is int and total > 0
