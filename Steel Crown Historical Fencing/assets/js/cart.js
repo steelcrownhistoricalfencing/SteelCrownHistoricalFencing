@@ -90,16 +90,16 @@
       shippingSubmit=root.querySelector("[data-shipping-submit]");
     let shippingRevision=0;
     const states="AL:Alabama|AK:Alaska|AZ:Arizona|AR:Arkansas|CA:California|CO:Colorado|CT:Connecticut|DE:Delaware|DC:District of Columbia|FL:Florida|GA:Georgia|HI:Hawaii|ID:Idaho|IL:Illinois|IN:Indiana|IA:Iowa|KS:Kansas|KY:Kentucky|LA:Louisiana|ME:Maine|MD:Maryland|MA:Massachusetts|MI:Michigan|MN:Minnesota|MS:Mississippi|MO:Missouri|MT:Montana|NE:Nebraska|NV:Nevada|NH:New Hampshire|NJ:New Jersey|NM:New Mexico|NY:New York|NC:North Carolina|ND:North Dakota|OH:Ohio|OK:Oklahoma|OR:Oregon|PA:Pennsylvania|RI:Rhode Island|SC:South Carolina|SD:South Dakota|TN:Tennessee|TX:Texas|UT:Utah|VT:Vermont|VA:Virginia|WA:Washington|WV:West Virginia|WI:Wisconsin|WY:Wyoming";
-    for(const entry of states.split("|")){
+    if(shipping) for(const entry of states.split("|")){
       const [value,name]=entry.split(":");const option=element("option",null,name);
       option.value=value;shipping.elements.state_code.append(option);
     }
     function resetShipping(){
-      ++shippingRevision;shippingRates.replaceChildren();shippingStatus.textContent="";
+      ++shippingRevision;if(!shipping)return;shippingRates.replaceChildren();shippingStatus.textContent="";
       shippingSubmit.disabled=false;
     }
-    shipping.addEventListener("input",resetShipping);
-    shipping.addEventListener("submit",async event=>{
+    shipping?.addEventListener("input",resetShipping);
+    shipping?.addEventListener("submit",async event=>{
       event.preventDefault();resetShipping();
       const version=shippingRevision, items=read();
       if(!items.length)return;
@@ -124,7 +124,7 @@
     });
     async function render() {
       const items=read(), version=++revision;
-      resetShipping();shipping.hidden=true;
+      resetShipping();if(shipping)shipping.hidden=true;
       list.replaceChildren();next.hidden=true;
       root.querySelector("[data-cart-description]").textContent=count(items)+" "+(count(items)===1?"item":"items");
       root.querySelector("[data-cart-total]").textContent=money(total(items));
@@ -160,7 +160,7 @@
         if(!root.isConnected||version!==revision)return;
         root.querySelector("[data-cart-total]").textContent=money(quote.total);
         status.textContent="Merchandise prices verified.";
-        next.hidden=false;shipping.hidden=false;
+        next.hidden=false;if(shipping)shipping.hidden=false;
       } catch(e) {
         if(root.isConnected&&version===revision) status.textContent="Unable to verify the cart. "+e.message+" Refresh to retry.";
       }
