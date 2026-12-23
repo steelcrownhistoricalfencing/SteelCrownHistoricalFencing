@@ -7,6 +7,9 @@ from decimal import Decimal
 from checkout import CheckoutError, cart_quote, COLORS
 
 HAT_EXTERNAL_ID = "6b2967b4a1dbf2"
+# Verified in the Steel Crown Store published product's variant list.
+# Resolve the actual Printful catalog variant ID from the synced variant.
+HAT_VARIANTS = {"6b2967b4a1dc75": "Black", "6b2967b4a1dca7": "Dark Grey"}
 STATES = frozenset("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split())
 ZIP = re.compile(r"[0-9]{5}(?:-[0-9]{4})?")
 RATE = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,2})?")
@@ -52,22 +55,15 @@ class ShippingQuotes:
         product, variants = data.get("sync_product", {}), data.get("sync_variants", [])
         if product.get("external_id") != HAT_EXTERNAL_ID:
             raise CheckoutError(409, "The published hat configuration needs review.")
-        # Verify each actual synced variant against the public catalog's color,
-        # not a guessed product/variant ID or client-supplied label.
-        synced = [v for v in variants if v.get("synced") is True and not v.get("is_ignored")]
-        catalog = {}
+        # The published variant external IDs were verified in the store UI.
+        # Do not guess catalog IDs or trust client-supplied variant references.
         result = {}
-        for v in synced:
-            variant_id, product_id = v.get("variant_id"), (v.get("product") or {}).get("product_id")
-            if not positive_id(variant_id) or not positive_id(product_id):
+        for v in variants:
+            if v.get("synced") is not True or v.get("is_ignored"):
                 continue
-            if product_id not in catalog:
-                catalog[product_id] = self.renderer.remote("GET", f"/products/{product_id}")
-            matches = [entry for entry in catalog[product_id].get("variants", []) if entry.get("id") == variant_id]
-            if len(matches) != 1:
-                continue
-            color = matches[0].get("color")
-            if color not in COLORS:
+            color = HAT_VARIANTS.get(v.get("external_id"))
+            variant_id = v.get("variant_id")
+            if color not in COLORS or not positive_id(variant_id):
                 continue
             if color in result:
                 raise CheckoutError(409, "The hat variants need review.")
