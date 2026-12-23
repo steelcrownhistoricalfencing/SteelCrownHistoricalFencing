@@ -28,7 +28,7 @@ hide:
         <p class="sc-cart-note" data-shipping-status role="status" aria-live="polite"></p>
         <div data-shipping-rates></div>
       </form>
-      <p class="sc-cart-note">Shipping estimates are not charged at test checkout. Tax is not included; the sandbox total is merchandise only.</p>
+      <p class="sc-cart-note">Shipping rates shown here are estimates. Review the final test total at checkout. Sales tax is excluded.</p>
       <a class="sc-checkout-action" data-cart-next href="../checkout/" hidden>Continue to test checkout</a>
       <p class="sc-cart-note" data-quote-status role="status" aria-live="polite"></p>
     </aside>
