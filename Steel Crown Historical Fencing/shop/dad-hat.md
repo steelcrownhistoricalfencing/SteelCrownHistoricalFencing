@@ -1,0 +1,68 @@
+---
+title: Dad Hat
+description: Steel Crown embroidered adjustable dad hat available in Black and Dark Grey.
+hide:
+  - toc
+  - navigation
+---
+
+<div class="sc-shop sc-product-page" data-sc-shop data-product="dad-hat" data-price-cents="1950" markdown="0">
+  <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Dad Hat</span></nav>
+  <p class="sc-shop-notice"><strong>Preview store</strong> · Payments and shipping are disabled.</p>
+  <div class="sc-shop-grid">
+    <section class="sc-shop-gallery" aria-label="Hat photography">
+      <div class="sc-shop-stage">
+        <img data-main-photo src="../../assets/shop/dad-hat-black-left-front.webp" alt="Black Steel Crown dad hat, angled view" width="1600" height="1600" fetchpriority="high">
+        <button type="button" class="sc-photo-zoom" data-photo-zoom aria-label="Enlarge product photo" title="Enlarge photo"><span aria-hidden="true">⤢</span></button>
+      </div>
+      <div class="sc-shop-gallery-options" role="group" aria-label="Product photos">
+        <button type="button" data-variant="Black" data-photo="../../assets/shop/dad-hat-black-left-front.webp" aria-pressed="true" aria-label="Black · Angled"><img src="../../assets/shop/dad-hat-black-left-front.webp" alt="" width="1600" height="1600" loading="lazy"><span>Angled</span></button>
+        <button type="button" data-variant="Black" data-photo="../../assets/shop/dad-hat-black-front.webp" aria-pressed="false" aria-label="Black · Front"><img src="../../assets/shop/dad-hat-black-front.webp" alt="" width="1600" height="1600" loading="lazy"><span>Front</span></button>
+        <button type="button" data-variant="Black" data-photo="../../assets/shop/dad-hat-black-left-side.webp" aria-pressed="false" aria-label="Black · Side"><img src="../../assets/shop/dad-hat-black-left-side.webp" alt="" width="1600" height="1600" loading="lazy"><span>Side</span></button>
+        <button type="button" data-variant="Black" data-photo="../../assets/shop/dad-hat-black-back.webp" aria-pressed="false" aria-label="Black · Back"><img src="../../assets/shop/dad-hat-black-back.webp" alt="" width="1600" height="1600" loading="lazy"><span>Back</span></button>
+        <button type="button" data-variant="Dark Grey" data-photo="../../assets/shop/dad-hat-dark-grey-left-front.webp" aria-pressed="false" aria-label="Dark Grey · Angled" hidden><img src="../../assets/shop/dad-hat-dark-grey-left-front.webp" alt="" width="1600" height="1600" loading="lazy"><span>Angled</span></button>
+        <button type="button" data-variant="Dark Grey" data-photo="../../assets/shop/dad-hat-dark-grey-front.webp" aria-pressed="false" aria-label="Dark Grey · Front" hidden><img src="../../assets/shop/dad-hat-dark-grey-front.webp" alt="" width="1600" height="1600" loading="lazy"><span>Front</span></button>
+        <button type="button" data-variant="Dark Grey" data-photo="../../assets/shop/dad-hat-dark-grey-left-side.webp" aria-pressed="false" aria-label="Dark Grey · Side" hidden><img src="../../assets/shop/dad-hat-dark-grey-left-side.webp" alt="" width="1600" height="1600" loading="lazy"><span>Side</span></button>
+        <button type="button" data-variant="Dark Grey" data-photo="../../assets/shop/dad-hat-dark-grey-back.webp" aria-pressed="false" aria-label="Dark Grey · Back" hidden><img src="../../assets/shop/dad-hat-dark-grey-back.webp" alt="" width="1600" height="1600" loading="lazy"><span>Back</span></button>
+      </div>
+      <p class="sc-shop-gallery-note" data-gallery-caption>Black · Original Printful mockups.</p>
+    </section>
+    <section class="sc-shop-product" aria-labelledby="sc-shop-product-name">
+      <h1 id="sc-shop-product-name">Steel Crown Dad Hat</h1>
+      <p class="sc-shop-product-type">Yupoong Classic Dad Hat · Flat embroidery</p>
+      <p class="sc-shop-product-description">A low-profile cotton cap with the Steel Crown emblem embroidered across the front. Relaxed fit, curved brim and an adjustable metal buckle.</p>
+      <p class="sc-product-price">$19.50 <span>USD</span></p>
+      <div class="sc-product-meta"><span>One size, adjustable</span><span>Made to order</span></div>
+      <form class="sc-shop-form" autocomplete="off" inert>
+        <fieldset class="sc-shop-field">
+          <legend>Color: <span data-current-color>Black</span></legend>
+          <div class="sc-color-options">
+            <label><input type="radio" name="color" value="Black" checked required><span><i style="--swatch:#1d1d1d" aria-hidden="true"></i> Black</span></label>
+            <label><input type="radio" name="color" value="Dark Grey" required><span><i style="--swatch:#4c4b4c" aria-hidden="true"></i> Dark Grey</span></label>
+          </div>
+        </fieldset>
+        <div class="sc-shop-field sc-shop-quantity">
+          <label for="sc-hat-quantity">Quantity</label>
+          <select id="sc-hat-quantity" name="quantity"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
+        </div>
+        <div class="sc-shop-total"><span>Merchandise subtotal</span><strong data-subtotal>$19.50</strong></div>
+        <button type="submit" class="sc-shop-test-button" disabled>Create test order</button>
+        <p class="sc-order-note">Preview only. Shipping and taxes are not calculated. No payment details are required.</p>
+        <div class="sc-shop-test-result" role="status" aria-live="polite" hidden>
+          <strong>Test order created</strong>
+          <dl><dt>Product</dt><dd>Steel Crown Dad Hat</dd><dt>Color</dt><dd data-order-color></dd><dt>Size</dt><dd>One size</dd><dt>Quantity</dt><dd data-order-quantity></dd><dt>Merchandise subtotal</dt><dd data-order-subtotal></dd></dl>
+          <p>This is an on-screen simulation. No payment, shipment, or Printful order has been created.</p>
+          <button type="button" data-reset-order>Start another test</button>
+        </div>
+      </form>
+      <noscript><p>Enable JavaScript to switch colors and create a simulated order.</p></noscript>
+      <div class="sc-product-details">
+        <details><summary>Fit &amp; sizing</summary><p>One adjustable size with a relaxed, low-profile crown and a metal buckle. Adjust the strap for a comfortable fit.</p></details>
+        <details><summary>Fabric &amp; construction</summary><ul><li>100% chino cotton twill</li><li>Six-panel, unstructured cap with embroidered ventilation eyelets</li><li>Pre-curved brim and adjustable buckle closure</li><li>Flat embroidered Steel Crown emblem on the front</li></ul><p class="sc-detail-source">Specifications from <a href="https://www.printful.com/custom/hats/dad-hats/classic-dad-cap-yupoong-6245cm" target="_blank" rel="noopener noreferrer">Printful's product guide</a>. Follow the care label on the finished cap.</p></details>
+        <details><summary>Delivery</summary><p>Once checkout opens, shipping and delivery estimates will be calculated for your destination. The current product price is the listed retail price, before shipping and taxes.</p></details>
+      </div>
+    </section>
+  </div>
+  <dialog class="sc-photo-dialog" data-photo-dialog aria-label="Enlarged product photo"><div class="sc-photo-dialog-header"><span data-zoom-caption>Product photo</span><button type="button" data-close-zoom aria-label="Close enlarged photo">×</button></div><img data-zoom-photo alt=""></dialog>
+  <div class="sc-more-products"><a href="../">← Browse all apparel</a> <a href="../team-jacket/">Explore the Team Jacket →</a></div>
+</div>
