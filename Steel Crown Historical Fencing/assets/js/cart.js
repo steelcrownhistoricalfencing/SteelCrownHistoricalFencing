@@ -5,6 +5,19 @@
   const prices={"team-jacket":6900,"dad-hat":1950};
   const titles={"team-jacket":"Team Jacket","dad-hat":"Dad Hat"};
   const base="/shop/";
+  // The checkout document has its own CSP. Never load it as an instant
+  // navigation fragment; require full navigation in either direction.
+  window.addEventListener("click",event=>{
+    const anchor=event.target.closest?.("a[href]");
+    if(!anchor||event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||anchor.target||anchor.hasAttribute("download"))return;
+    const target=new URL(anchor.href,location.href);
+    if(target.origin!==location.origin)return;
+    const checkout=/^\/shop\/checkout\/?$/;
+    if(checkout.test(target.pathname)||checkout.test(location.pathname)){
+      if(target.pathname===location.pathname&&target.search===location.search&&target.hash)return;
+      event.preventDefault();event.stopImmediatePropagation();location.assign(target.href);
+    }
+  },true);
   const cartKey="sc_cart_v1", attemptKey="sc_attempt_v1";
   const money=cents=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(cents/100);
   const total=items=>items.reduce((sum,line)=>sum+prices[line.product]*line.quantity,0);
@@ -160,7 +173,12 @@
             // Keep the access token for refreshing the confirmed test result.
             return;
           }
-          if(!result.paid){status.textContent="Test payment is not complete. Return to your cart to continue.";return;}
+          if(!result.paid){
+            if(result.status==="complete"){
+              status.textContent="Test payment was submitted but is not confirmed paid. No order or shipment has been created.";
+            }else{
+              status.textContent=result.status==="expired"?"This test checkout expired. Return to the cart to start again.":"Test payment is not complete. Return to your cart to continue.";
+            }return;}
           status.textContent="Stripe reports a successful test payment. Waiting for the signed webhook confirmation…";
           await new Promise(resolve=>setTimeout(resolve,2000));
         }

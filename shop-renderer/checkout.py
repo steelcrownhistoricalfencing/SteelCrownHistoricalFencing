@@ -8,12 +8,11 @@ import threading
 import time
 import unicodedata
 from collections import deque
-from urllib.parse import urlencode
-from urllib.request import Request, build_opener, HTTPRedirectHandler
-from urllib.error import URLError
+import stripe as stripe_sdk
 
 PRICES = {"team-jacket": 6900, "dad-hat": 1950}
-NAMES = {"team-jacket": "Steel Crown Team Jacket", "dad-hat": "Steel Crown Dad Hat"}
+INTEGRATION_IDENTIFIER = "embedded_web_0001"
+PRICE_ENV = {"team-jacket": "STRIPE_TEST_JACKET_PRICE_ID", "dad-hat": "STRIPE_TEST_HAT_PRICE_ID"}
 SIZES = ("XS", "S", "M", "L", "XL", "2XL", "3XL")
 COLORS = ("Black", "Dark Grey")
 SESSION = re.compile(r"cs_test_[A-Za-z0-9]{10,200}")
@@ -86,42 +85,54 @@ def cart_quote(items):
     return {"lines": lines, "total": total, "currency": "usd", "count": count, "mode": "test_only"}
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
 class StripeTest:
     def __init__(self, env=None):
         env = os.environ if env is None else env
         self.secret = env.get("STRIPE_TEST_SECRET_KEY", "")
         self.public = env.get("STRIPE_TEST_PUBLISHABLE_KEY", "")
         self.webhook = env.get("STRIPE_TEST_WEBHOOK_SECRET", "")
+        self.price_ids = {product: env.get(key, "") for product, key in PRICE_ENV.items()}
+        self.client = None
+        if self.connected():
+            self.client = stripe_sdk.StripeClient(
+                self.secret, stripe_version="2026-12-16.endive", max_network_retries=1,
+                http_client=stripe_sdk.RequestsClient(timeout=18))
 
     def connected(self):
-        return (self.secret.startswith(("sk_test_", "rk_test_"))
+        return (self.secret.startswith("rk_test_")
                 and self.public.startswith("pk_test_") and self.webhook.startswith("whsec_")
-                and min(len(self.secret), len(self.public), len(self.webhook)) >= 20)
+                and min(len(self.secret), len(self.public), len(self.webhook)) >= 20
+                and all(re.fullmatch(r"price_[A-Za-z0-9]{10,200}", x) for x in self.price_ids.values())
+                and len(set(self.price_ids.values())) == len(PRICES))
+
+    def price_id(self, product):
+        return self.price_ids[product]
 
     def call(self, method, path, fields=None, key=None):
-        if not self.connected():
+        if not self.connected() or self.client is None:
             raise CheckoutError(503, "Stripe test checkout is awaiting setup.")
-        if path != "/v1/checkout/sessions" and not re.fullmatch(
-                r"/v1/checkout/sessions/cs_test_[A-Za-z0-9]{10,200}", path):
-            raise CheckoutError(400, "Invalid checkout session.")
-        headers = {"Authorization": "Bearer " + self.secret,
-                   "Stripe-Version": "2026-12-16.endive", "Accept": "application/json"}
-        if key:
-            headers["Idempotency-Key"] = key
-        if fields is not None:
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
-        req = Request("https://api.stripe.com" + path, headers=headers, method=method,
-                      data=urlencode(fields).encode() if fields is not None else None)
+        match = re.fullmatch(r"/v1/checkout/sessions/(cs_test_[A-Za-z0-9]{10,200})", path)
         try:
-            with build_opener(NoRedirect()).open(req, timeout=20) as response:
-                result = json.loads(response.read(1024 * 1024))
-        except (URLError, OSError, ValueError):
-            # Never echo Stripe's raw errors, headers, secrets or customer data.
+            options = {"idempotency_key": key} if key else None
+            if method == "POST" and path == "/v1/checkout/sessions":
+                # Verify the dedicated sandbox Price IDs against server-owned prices.
+                for item in fields["line_items"]:
+                    product = next((k for k,v in self.price_ids.items() if v == item["price"]), None)
+                    price = self.client.v1.prices.retrieve(item["price"]).to_dict()
+                    if (product is None or price.get("livemode") is not False or price.get("active") is not True
+                            or price.get("currency") != "usd" or price.get("unit_amount") != PRICES[product]
+                            or price.get("type") != "one_time"):
+                        raise CheckoutError(409, "Sandbox catalog prices need review.")
+                result = self.client.v1.checkout.sessions.create(fields, options=options)
+            elif method == "GET" and match:
+                result = self.client.v1.checkout.sessions.retrieve(match[1])
+            elif method == "POST" and match:
+                result = self.client.v1.checkout.sessions.update(match[1], fields, options=options)
+            else:
+                raise CheckoutError(400, "Invalid checkout session.")
+            result = result.to_dict()
+        except (stripe_sdk.StripeError, OSError, ValueError):
+            # Never echo Stripe's raw errors, keys, or customer data.
             raise CheckoutError(502, "Stripe test checkout is temporarily unavailable. Try again.") from None
         if not isinstance(result, dict) or result.get("livemode") is not False:
             raise CheckoutError(502, "Stripe returned an unexpected non-test response.")
@@ -174,25 +185,22 @@ class Checkout:
                     raise CheckoutError(409, "Your personalized preview has expired. Re-create it and replace that cart item.")
         self.limit()
         fields = {"mode": "payment", "ui_mode": "embedded_page",
+                  "integration_identifier": INTEGRATION_IDENTIFIER,
                   "return_url": origin + "/shop/checkout/?session_id={CHECKOUT_SESSION_ID}",
-                  "payment_method_types[0]": "card",
-                  "adaptive_pricing[enabled]": "false",
-                  "automatic_tax[enabled]": "false",
-                  "metadata[sc_mode]": MARKER,
-                  "metadata[sc_access]": digest(token),
-                  "metadata[sc_total]": str(quote["total"]),
-                  "metadata[sc_attempt]": attempt}
+                  # Sandbox totals are USD merchandise only. Payment methods are
+                  # managed dynamically by Stripe, not hardcoded.
+                  "adaptive_pricing": {"enabled": False},
+                  "automatic_tax": {"enabled": False},
+                  "metadata": {"sc_mode": MARKER, "sc_access": digest(token),
+                               "sc_total": str(quote["total"]), "sc_attempt": attempt},
+                  "line_items": []}
         for i, line in enumerate(quote["lines"]):
-            p = f"line_items[{i}]"
-            label = line.get("size", line.get("color"))
-            # The intended personalization travels with the test session.
-            # It is not used to authorize a production print.
+            # The exact size and name/color are carried in server-validated
+            # metadata, never in the browser-supplied price or production orders.
             spec = {k: v for k, v in line.items() if k not in {"unit_amount", "subtotal"}}
-            fields.update({f"{p}[quantity]": str(line["quantity"]),
-                           f"{p}[price_data][currency]": "usd",
-                           f"{p}[price_data][unit_amount]": str(line["unit_amount"]),
-                           f"{p}[price_data][product_data][name]": NAMES[line["product"]] + " — " + label,
-                           f"metadata[sc_line_{i}]": json.dumps(spec, ensure_ascii=False, separators=(",", ":"))})
+            fields["line_items"].append({"price": self.stripe.price_id(line["product"]),
+                                         "quantity": line["quantity"]})
+            fields["metadata"][f"sc_line_{i}"] = json.dumps(spec, ensure_ascii=False, separators=(",", ":"))
         session = self.stripe.call("POST", "/v1/checkout/sessions", fields,
                                    "sc-checkout-" + digest(token + attempt))
         sid, secret = session.get("id"), session.get("client_secret")
@@ -213,9 +221,16 @@ class Checkout:
     def check_amount(self, session):
         metadata = session.get("metadata") or {}
         total = session.get("amount_total")
-        return (metadata.get("sc_mode") == MARKER and type(total) is int and total > 0
+        if not (metadata.get("sc_mode") == MARKER and type(total) is int and total > 0
                 and session.get("currency") == "usd" and session.get("amount_subtotal") == total
-                and metadata.get("sc_total") == str(total))
+                and metadata.get("sc_total") == str(total)):
+            return False
+        try:
+            lines = [json.loads(metadata[key]) for key in sorted(metadata)
+                     if re.fullmatch(r"sc_line_[0-9]", key)]
+            return cart_quote(lines)["total"] == total
+        except (ValueError, TypeError, CheckoutError):
+            return False
 
     def status(self, data):
         if not isinstance(data, dict) or set(data) != {"session_id", "access_token"} or not valid_token(ACCESS, data["access_token"]):
@@ -234,21 +249,15 @@ class Checkout:
         if not self.stripe.connected():
             raise CheckoutError(503, "Stripe test checkout is awaiting setup.")
         try:
-            parts = [pair.split("=", 1) for pair in signature.split(",")]
-            timestamps = [v for k, v in parts if k == "t"]
-            signatures = [v for k, v in parts if k == "v1"]
-            if len(timestamps) != 1 or abs(self.clock() - int(timestamps[0])) > 300:
-                raise ValueError()
-            expected = hmac.new(self.stripe.webhook.encode(), timestamps[0].encode() + b"." + raw,
-                                hashlib.sha256).hexdigest()
-            if not any(hmac.compare_digest(expected, s) for s in signatures):
-                raise ValueError()
-            event = json.loads(raw)
-        except (ValueError, TypeError, AttributeError):
+            # Use Stripe's official helper on the untouched request body.
+            event = stripe_sdk.Webhook.construct_event(raw, signature, self.stripe.webhook,
+                                                        tolerance=300).to_dict()
+        except (stripe_sdk.SignatureVerificationError, ValueError, TypeError, AttributeError):
             raise CheckoutError(400, "Invalid webhook signature or payload.") from None
         if not isinstance(event, dict) or event.get("livemode") is not False:
             raise CheckoutError(400, "Only Stripe test events are accepted.")
-        if event.get("type") not in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}:
+        if event.get("type") not in {"checkout.session.completed", "checkout.session.async_payment_succeeded",
+                                  "checkout.session.async_payment_failed", "checkout.session.expired"}:
             return {"received": True}
         obj = event.get("data", {}).get("object", {})
         if (obj.get("metadata") or {}).get("sc_mode") != MARKER:
@@ -261,6 +270,6 @@ class Checkout:
                 # The only post-payment mutation is an idempotent test record
                 # in Stripe. No Printful order, shipment, email or live charge.
                 self.stripe.call("POST", "/v1/checkout/sessions/" + session["id"],
-                                 {"metadata[sc_test_recorded]": "1"},
+                                 {"metadata": {"sc_test_recorded": "1"}},
                                  "sc-test-record-" + session["id"])
         return {"received": True}

@@ -6,6 +6,7 @@ site_dir: site
 
 hooks:
   - hooks/document_formatting.py
+  - hooks/shop_security.py
 
 theme:
   name: material
