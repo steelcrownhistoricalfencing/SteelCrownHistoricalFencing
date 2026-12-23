@@ -13,7 +13,7 @@ hide:
   <div class="sc-checkout-review" data-checkout-review>
     <h2>Review your test order</h2><div data-checkout-lines></div>
     <div class="sc-cart-summary-row"><span>Merchandise total</span><strong data-checkout-total>—</strong></div>
-    <p class="sc-cart-note">Shipping and tax are excluded from this test. Your selected jacket lettering and size will be included with the test session.</p>
+    <p class="sc-cart-note" data-checkout-note>Shipping and tax are excluded from this test. Your selected jacket lettering and size will be included with the test session.</p>
     <button type="button" class="sc-checkout-action" data-start-checkout disabled>Open Stripe test checkout</button>
   </div>
   <div class="sc-checkout-status" role="status" aria-live="polite" data-checkout-status>Checking Stripe availability…</div>
