@@ -50,12 +50,12 @@ extra_css:
   - stylesheets/documents.css
   - stylesheets/documents-print.css
   - stylesheets/events.css
-  - stylesheets/shop.css
+  - stylesheets/shop.css?v=20261223-shipping
 
 extra_javascript:
   - assets/js/traditions-interactive.js
   - assets/js/document-print.js
-  - assets/js/cart.js
+  - assets/js/cart.js?v=20261223-shipping
   - assets/js/shop.js
 
 nav:
