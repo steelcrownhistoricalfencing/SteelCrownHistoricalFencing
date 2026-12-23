@@ -23,10 +23,8 @@ class FakeRenderer:
         self.calls.append((method,path,body))
         if path == "/store/products/@" + HAT_EXTERNAL_ID:
             return {"sync_product":{"external_id":HAT_EXTERNAL_ID},"sync_variants":[
-                {"synced":True,"variant_id":101,"product":{"product_id":5}},
-                {"synced":True,"variant_id":102,"product":{"product_id":5}}]}
-        if path == "/products/5":
-            return {"variants":[{"id":101,"color":"Black"},{"id":102,"color":"Dark Grey"}]}
+                {"synced":True,"variant_id":101,"external_id":"6b2967b4a1dc75","product":{"product_id":5}},
+                {"synced":True,"variant_id":102,"external_id":"6b2967b4a1dca7","product":{"product_id":5}}]}
         if path == "/shipping/rates":
             return self.rates
         raise AssertionError("Unexpected Printful call")
