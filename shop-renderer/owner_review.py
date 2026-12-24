@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlencode
 
 from checkout import CheckoutError, MARKER, SESSION, digest, valid_token
 from fulfillment import draft_review
+from cost_review import estimate, read_cost
 from shipping_checkout import is_form, lines_from, verify_form
 
 PATH = "/owner/orders"
@@ -136,7 +137,7 @@ class OwnerReview:
         return hmac.new(self.passwords[user].encode(), f"review:v1:{user}:{sid}:{action}".encode(),
                         hashlib.sha256).hexdigest()
 
-    def plan_hash(self, session):
+    def plan_hash(self, session, with_request=False):
         try:
             plan = draft_review(session, self.checkout.stripe.webhook, self.renderer)
             request = draft_request(plan)
@@ -149,8 +150,9 @@ class OwnerReview:
         # Includes exact validated recipient, rate method and synchronized IDs
         # without persisting the underlying private address or payload.
         body = json.dumps(request, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-        return hmac.new(self.checkout.stripe.webhook.encode(), ("review:v1:" + body).encode(),
-                        hashlib.sha256).hexdigest()
+        fingerprint = hmac.new(self.checkout.stripe.webhook.encode(), ("review:v1:" + body).encode(),
+                               hashlib.sha256).hexdigest()
+        return (fingerprint, request) if with_request else fingerprint
 
     def write_review(self, session, fields, target):
         sid = session["id"]
@@ -184,7 +186,7 @@ class OwnerReview:
             fields = {"sc_review_auto_by": user or "automatic",
                       "sc_review_auto_at": stamp}
             try:
-                fingerprint = self.plan_hash(session)
+                fingerprint, request = self.plan_hash(session, with_request=True)
                 if state in {"draft_ready", "approved"} and not hmac.compare_digest(
                         meta.get("sc_review_hash", ""), fingerprint):
                     raise CheckoutError(409, "Draft details changed.")
@@ -198,6 +200,10 @@ class OwnerReview:
                     # A non-2xx response invites Stripe to retry the signed event.
                     raise CheckoutError(502, "Sandbox processing will be retried.") from None
                 return "auto_error"
+            # Read-only provider estimate. Even a favorable estimate is not
+            # production approval; no draft or confirmation request is sent.
+            fields.update(estimate(session, request, self.renderer.remote,
+                                   self.checkout.stripe.webhook, stamp))
             fields.update(sc_review_state="auto_ready", sc_review_hash=fingerprint,
                           sc_review_auto_error="resolved")
             return self.write_review(session, fields, "auto_ready")
@@ -255,6 +261,17 @@ class OwnerReview:
             summaries.append(label)
         totals = session["total_details"]
         meta = session["metadata"]
+        cost_html = ""
+        if state == "auto_ready":
+            cost = read_cost(session, self.checkout.stripe.webhook)
+            if cost["state"] in {"positive", "shipping_mismatch", "no_margin"}:
+                remaining = cost["remaining"]
+                remaining_text = money(remaining) if remaining >= 0 else "-" + money(-remaining)
+                warning = {"positive": "", "shipping_mismatch": "Shipping estimate differs from the customer quote; reconcile before launch.",
+                           "no_margin": "Estimated Printful cost leaves no positive contribution; review pricing before launch."}[cost["state"]]
+                cost_html = (f'<div class="cost-review"><h3>Estimated fulfillment costs</h3><p>Printful total: <strong>{money(cost["total"])}</strong> · Shipping included: {money(cost["shipping"])}<br>Remaining before Stripe fees and overhead: <strong>{remaining_text}</strong></p><p>Estimate only. Final charges may differ. {esc(warning)}</p></div>')
+            else:
+                cost_html = '<p class="cost-review">Printful fulfillment cost has not been verified. Review costs before live fulfillment.</p>'
         if state == "blocked":
             detail = ("This order contains a personalized jacket. The entire order is blocked until full-resolution "
                       "production panels are reviewed; no preview artwork may be sent for printing.")
@@ -302,7 +319,7 @@ class OwnerReview:
                 f'<ul class="items">{"".join(items)}</ul><div class="totals"><div><span>Merchandise</span><strong>{money(session["amount_subtotal"])}</strong></div>'
                 f'<div><span>Shipping</span><strong>{money(totals["amount_shipping"])}</strong></div>'
                 f'<div><span>Test total</span><strong>{money(session["amount_total"])}</strong></div></div>'
-                f'<p>{esc(detail)}</p><div class="actions">{"".join(actions)}</div>{history_html}'
+                f'<p>{esc(detail)}</p>{cost_html}<div class="actions">{"".join(actions)}</div>{history_html}'
                 f'<details><summary>Order confirmation preview</summary><pre>{esc(email)}</pre></details>{tracking}</article>')
 
     def page(self, user, after=None, notice=None):
@@ -385,6 +402,7 @@ p{{line-height:1.5}} .brand{{font-size:.75rem;font-weight:800;letter-spacing:.15
 article{{background:#fff;border:1px solid #dcd6d2;border-radius:12px;padding:24px;margin:16px 0;box-shadow:0 2px 4px #00000009}}
 article header p{{color:#68605d;margin:4px 0;font-size:.8rem}} .status{{font-size:.8rem;font-weight:700;padding:5px 10px;border-radius:6px;background:#eee8e2;color:#504536}}
 .status.blocked,.status.unverified,.status.auto_error{{background:#fbe6e2;color:#8b312a}} .status.approved,.status.shipped,.status.auto_ready{{background:#ddede5;color:#245b3e}}
+.cost-review{{margin:14px 0;padding:12px 14px;border:1px solid #a9a0a0;border-radius:6px}} .cost-review h3,.cost-review p{{margin:4px 0}}
 .items{{padding-left:20px;line-height:1.6}} .totals{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid #dcd6d2;border-bottom:1px solid #dcd6d2;padding:12px 0;gap:8px}}
 .totals span{{display:block;color:#68605d;font-size:.8rem}} .totals strong{{font-variant-numeric:tabular-nums;font-size:1.1rem}}
 .actions{{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}} button{{font:inherit;font-weight:650;border-radius:6px;padding:10px 14px;cursor:pointer}}

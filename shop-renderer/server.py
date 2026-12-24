@@ -64,6 +64,10 @@ def normalized_name(value):
     return value
 
 def printful(method, path, body=None):
+    # Sandbox transport is incapable of creating, updating or confirming
+    # Printful orders, even if the configured credential gains that scope.
+    if path.startswith("/orders") and (method, path) != ("POST", "/orders/estimate-costs"):
+        raise ApiError(403, "Printful order writes are disabled in sandbox.")
     token = os.environ.get("PRINTFUL_TOKEN", "")
     store = os.environ.get("PRINTFUL_STORE_ID", "")
     if not token or not store.isdigit():

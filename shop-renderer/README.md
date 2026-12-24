@@ -79,3 +79,22 @@ Before real draft creation, obtain approved production artwork, confirm current 
 Run local checks from this directory: `python -m unittest discover`. The optional `owner_review_browser.py` uses Playwright with a local fixture service and fictional checkout data; set `CHROMIUM_EXECUTABLE` if needed. This is not proof of a live sandbox deployment or provider order creation.
 
 References: https://docs.stripe.com/payments/checkout/custom-shipping-options?ui=checkout-form ; https://docs.stripe.com/checkout/form/quickstart ; https://developers.printful.com/docs/#tag/Orders-API
+
+### Read-only cost review (sandbox)
+
+New automatically processed standard test orders request a read-only estimate
+from Printful's `POST /orders/estimate-costs` endpoint using already-verified
+variant/template IDs, the selected shipping method, and the validated shipping
+address (generic recipient name; no email, real recipient name, or order ID).
+The actual draft-order endpoint is never called. Only a keyed, bounded summary
+of the estimate is stored in sandbox Stripe metadata. The owner dashboard shows
+estimated total Printful cost and remaining contribution before Stripe fees and
+overhead. It identifies non-positive contribution and shipping discrepancies.
+Older orders have no cost estimate; missing API permission, provider failure, or
+unexpected currency/amounts are explicitly displayed as unverified. These
+estimates are informational, not net profit or permission to fulfill. Before live
+launch, require fresh verified costs, reconcile shipping, set approved margin
+thresholds and account for payment fees and tax; do not automatically fulfill
+an order with missing or adverse cost checks.
+
+Printful API documentation: https://developers.printful.com/docs/#tag/Orders-API
