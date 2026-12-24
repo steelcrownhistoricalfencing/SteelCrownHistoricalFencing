@@ -169,7 +169,7 @@
           status.textContent="The preview service is unavailable. Refresh the page to reconnect.";
         }
       }
-      function renderPhotos(images,personalized) {
+      function renderPhotos(images,personalized,source) {
         const valid=images.filter(i=>typeof i.url==="string" && i.url.startsWith("https://"));
         if (!valid.length) throw new Error("Printful returned no preview images.");
         gallery.replaceChildren();
@@ -189,7 +189,9 @@
           || views.find(b=>/^back$/i.test(b.getAttribute("aria-label"))) || views.find(b=>/back/i.test(b.getAttribute("aria-label")));
         selectPhoto((personalized && bestBack) || views[0]);
         caption.textContent=personalized
-          ? "Personalized mockup rendered by Printful using the configured print artwork."
+          ? (source==="original_source_candidate"
+              ? "Printful mockup using the full-resolution back artwork. Production proof pending."
+              : "Printful mockup using template preview artwork. Production proof pending.")
           : "Original product template rendered by Printful. Any sample lettering is part of the template.";
       }
       render.addEventListener("click",async()=>{
@@ -199,14 +201,14 @@
         try {
           let job=await request("/api/previews",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({size:s,name:n})});
           for (let i=0; job.status==="pending" && i<25; i++) {
-            status.textContent=job.phase==="preparing_artwork" ? "Preparing your name on the original print artwork…" : "Printful is creating your mockup. Please keep this page open…";
+            status.textContent=job.phase==="preparing_artwork" ? "Preparing your personalized artwork…" : "Printful is creating your mockup. Please keep this page open…";
             await wait(Math.max(12000,Number(job.poll_after_seconds||12)*1000));
             if (!shop.isConnected || version!==revision) return;
             job=await request("/api/previews/"+encodeURIComponent(job.id));
           }
           if (!shop.isConnected || version!==revision) return;
           if (job.status!=="completed") throw new Error("Preview not ready. Please try again shortly.");
-          renderPhotos(job.images,job.personalized===true);
+          renderPhotos(job.images,job.personalized===true,job.artwork_source);
           selectedRender={size:s,name:n,id:job.id};
           status.textContent="Printful preview ready.";
           if (window.innerWidth<=760) photo.scrollIntoView({block:"center",behavior:"smooth"});
