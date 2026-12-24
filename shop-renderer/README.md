@@ -99,7 +99,7 @@ an order with missing or adverse cost checks.
 
 Printful API documentation: https://developers.printful.com/docs/#tag/Orders-API
 
-### Offline high-resolution personalized back candidate
+### High-resolution personalized back mockup candidate
 
 The owner-uploaded back and front artwork were located in the Printful
 template's design editor and matched to original saved files (same filenames,
@@ -117,12 +117,21 @@ Printful preview. It adds the same gray lettering in the same relative
 position without enlarging a product mockup or low-resolution panel. The
 candidate was exercised with the matching original local file; source art and
 named output are not committed. Unit tests use synthetic artwork. The
-function is intentionally offline and not imported by the running service.
+function itself is offline. If `PRINTFUL_BACK_SOURCE_FILE_ID` is configured,
+the sandbox renderer uses only an authenticated GET of the original file
+metadata and a verified, bounded download. It checks the pinned digest,
+original dimensions, and size-specific 150 DPI printfile specification before
+compositing. One original composition may run at a time; the source cache
+expires after 15 minutes. The personalized back proof is ephemeral and served
+only to the mockup API via its unguessable job URL. If original retrieval or
+validation fails, the existing template-preview artwork is used instead. The
+preview API identifies the source as `original_source_candidate` or
+`template_preview`; neither is approved for production. No original files or
+file URLs are stored in GitHub, and Printful file writes are blocked.
 
 A full-resolution candidate is **not** production approval: independently
 verify the precise placement, actual size-specific cut-and-sew printfile
 geometry, resulting front and all plain panels including inside label,
-stitch settings, Printful preview and a physical sample. Validate original
-asset retrieval via authenticated file API, and keep candidate artifacts
-secure and durable. Neither the prototype nor the current sandbox submits a
+stitch settings, Printful preview and a physical sample. Validate the real provider mockups against the physical sample, and keep
+production candidate artifacts secure and durable. Neither the prototype nor the current sandbox submits a
 real order or uses this generated file in fulfillment.
