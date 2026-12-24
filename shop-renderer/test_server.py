@@ -1,7 +1,7 @@
-import io, json, os, unittest
+import io, json, os, unittest, hashlib
 from unittest.mock import patch
 from PIL import Image, ImageDraw, ImageChops
-from server import Renderer, ApiError, application_factory, normalized_name, mockup_images, personalize_back, panel_refs, TEMPLATE_REVISION, PANEL_PLACEMENTS
+from server import printful, Renderer, ApiError, application_factory, normalized_name, mockup_images, personalize_back, panel_refs, TEMPLATE_REVISION, PANEL_PLACEMENTS
 
 class FakePrintful:
     def __init__(self): self.calls = []
@@ -77,6 +77,7 @@ class RendererTest(unittest.TestCase):
             j=renderer.status(j["id"])
             self.assertEqual(j["status"],"pending")
             self.assertEqual(j["images"],[])
+            self.assertEqual(j["artwork_source"],"template_preview")
             payload=calls[-1][2]
             self.assertNotIn("product_template_id",payload)
             self.assertEqual(payload["product_options"],{"stitch_color":"black"})
@@ -91,6 +92,42 @@ class RendererTest(unittest.TestCase):
             self.assertEqual(j["status"],"completed")
             self.assertEqual(j["images"][0]["url"],"https://files.cdn.printful.com/named.jpg")
             self.assertIsNone(renderer.artwork(j["id"],"back"))
+    def test_original_source_candidate_is_verified_and_cached(self):
+        raw=b"original file"; url="https://printful-upload.s3-accelerate.amazonaws.com/art.png"
+        info={"id":123,"url":url,"width":3000,"height":3000,"mime_type":"image/png","status":"ok","is_temporary":False}
+        calls=[]
+        def fetch(method,path,body=None):
+            calls.append((method,path))
+            return info.copy()
+        renderer=Renderer(fetch,lambda:self.now,downloader=lambda u:raw,
+                          candidate_composer=lambda data,name:b"full resolution proof")
+        job={"revision":TEMPLATE_REVISION,"variant":10880,"design":("L","TEST"),
+             "prints":{"variant_printfiles":[{"variant_id":10880,"placements":{"back":204}}],
+                       "printfiles":[{"printfile_id":204,"width":4650,"height":5400,"dpi":150}]}}
+        with patch.dict(os.environ,{"PRINTFUL_BACK_SOURCE_FILE_ID":"123"}), patch("server.SOURCE_SHA256",hashlib.sha256(raw).hexdigest()):
+            self.assertEqual(renderer.original_back_candidate(job),b"full resolution proof")
+            self.assertEqual(renderer.original_back_candidate(job),b"full resolution proof")
+            self.assertEqual(calls,[("GET","/files/123")])
+            self.now+=901
+            info["url"]="https://evil.example/private"
+            self.assertIsNone(renderer.original_back_candidate(job))
+            info["url"]=url
+            renderer.downloader=lambda u:b"changed"
+            self.assertIsNone(renderer.original_back_candidate(job))
+            renderer.downloader=lambda u:raw
+            job["prints"]["printfiles"][0]["dpi"]=300
+            self.assertIsNone(renderer.original_back_candidate(job))
+            job["prints"]["printfiles"][0]["dpi"]=150
+            renderer.source_lock.acquire()
+            try: self.assertIsNone(renderer.original_back_candidate(job))
+            finally: renderer.source_lock.release()
+        with patch.dict(os.environ,{"PRINTFUL_BACK_SOURCE_FILE_ID":""}):
+            self.assertIsNone(renderer.original_back_candidate(job))
+    def test_file_and_order_write_protection(self):
+        for method,path in (("POST","/files"),("DELETE","/files/123"),("GET","/files"),("POST","/orders"),("POST","/orders/123/confirm")):
+            with self.assertRaises(ApiError) as ctx:
+                printful(method,path)
+            self.assertEqual(ctx.exception.code,403)
     def test_name_compositor_only_changes_blank_upper_back(self):
         im=Image.new("RGBA",(1722,2000),(0,0,0,255))
         ImageDraw.Draw(im).rectangle((446,614,1274,1472),fill=(182,182,182,255))

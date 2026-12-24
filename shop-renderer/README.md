@@ -98,3 +98,40 @@ thresholds and account for payment fees and tax; do not automatically fulfill
 an order with missing or adverse cost checks.
 
 Printful API documentation: https://developers.printful.com/docs/#tag/Orders-API
+
+### High-resolution personalized back mockup candidate
+
+The owner-uploaded back and front artwork were located in the Printful
+template's design editor and matched to original saved files (same filenames,
+dimensions and byte sizes). The back logo is `Steel_Crown_Logo_150DPI.png`,
+3000 × 3000 RGBA; the editable layer displays 16.30 × 16.34 inches at
+184 DPI. The front crown is `Steel_Crown_Crown_Only_150DPI.png`,
+3000 × 2143 RGBA; its layer displays 4.89 × 3.49 inches at 614 DPI.
+The two sleeves, details and inside-label layers show black fill. The
+original saved template was not modified.
+
+`production_art.build_back_candidate(source_bytes, name)` generates a
+4650 × 5400 RGB PNG at 150 DPI from the digest-pinned original high-resolution
+back logo, aligning its visible bounds with the previously observed blank
+Printful preview. It adds the same gray lettering in the same relative
+position without enlarging a product mockup or low-resolution panel. The
+candidate was exercised with the matching original local file; source art and
+named output are not committed. Unit tests use synthetic artwork. The
+function itself is offline. If `PRINTFUL_BACK_SOURCE_FILE_ID` is configured,
+the sandbox renderer uses only an authenticated GET of the original file
+metadata and a verified, bounded download. It checks the pinned digest,
+original dimensions, and size-specific 150 DPI printfile specification before
+compositing. One original composition may run at a time; the source cache
+expires after 15 minutes. The personalized back proof is ephemeral and served
+only to the mockup API via its unguessable job URL. If original retrieval or
+validation fails, the existing template-preview artwork is used instead. The
+preview API identifies the source as `original_source_candidate` or
+`template_preview`; neither is approved for production. No original files or
+file URLs are stored in GitHub, and Printful file writes are blocked.
+
+A full-resolution candidate is **not** production approval: independently
+verify the precise placement, actual size-specific cut-and-sew printfile
+geometry, resulting front and all plain panels including inside label,
+stitch settings, Printful preview and a physical sample. Validate the real provider mockups against the physical sample, and keep
+production candidate artifacts secure and durable. Neither the prototype nor the current sandbox submits a
+real order or uses this generated file in fulfillment.

@@ -1,5 +1,6 @@
 """Printful preview and Stripe test-only API. No live payment or fulfillment."""
 import io
+import hashlib
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from checkout import Checkout, CheckoutError
 from shipping import ShippingQuotes
 from shipping_checkout import update_quote
 from owner_review import OwnerReview, PATH as OWNER_PATH
+from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 
 LOG = logging.getLogger("gunicorn.error")
 
@@ -68,6 +70,8 @@ def printful(method, path, body=None):
     # Printful orders, even if the configured credential gains that scope.
     if path.startswith("/orders") and (method, path) != ("POST", "/orders/estimate-costs"):
         raise ApiError(403, "Printful order writes are disabled in sandbox.")
+    if path.startswith("/files") and (method != "GET" or not re.fullmatch(r"/files/[1-9][0-9]{0,14}", path)):
+        raise ApiError(403, "Only original artwork reads are enabled in sandbox.")
     token = os.environ.get("PRINTFUL_TOKEN", "")
     store = os.environ.get("PRINTFUL_STORE_ID", "")
     if not token or not store.isdigit():
@@ -87,6 +91,8 @@ def printful(method, path, body=None):
         operation = "/product-templates/{id}"
     elif operation.startswith("/products/"):
         operation = "/products/{id}"
+    elif operation.startswith("/files/"):
+        operation = "/files/{id}"
     req = Request("https://api.printful.com" + path,
                   data=json.dumps(body).encode() if body is not None else None,
                   headers=headers, method=method)
@@ -243,9 +249,12 @@ def mockup_images(result, variant):
     return images[:12]
 
 class Renderer:
-    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, composer=personalize_back):
+    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, composer=personalize_back, candidate_composer=build_back_candidate):
         self.remote, self.clock = remote, clock
         self.downloader, self.composer = downloader, composer
+        self.candidate_composer = candidate_composer
+        self.source_lock = threading.Lock()
+        self.source_cache = None
         self.lock = threading.RLock()
         self.jobs = {}
         self.by_design = {}
@@ -317,6 +326,51 @@ class Renderer:
             raise ApiError(409,"The back print specification has changed.")
         return expected
 
+    def original_back_candidate(self, job):
+        """Optional original-file proof for a mockup, never for fulfillment."""
+        file_id = os.environ.get("PRINTFUL_BACK_SOURCE_FILE_ID", "")
+        if not re.fullmatch(r"[1-9][0-9]{0,14}", file_id):
+            return None
+        if not self.source_lock.acquire(blocking=False):
+            return None
+        try:
+            if job["revision"] != TEMPLATE_REVISION:
+                return None
+            prints = job["prints"]
+            maps = next(v["placements"] for v in prints["variant_printfiles"]
+                        if v["variant_id"] == job["variant"])
+            spec = next(p for p in prints["printfiles"] if p["printfile_id"] == maps["back"])
+            if (spec["width"], spec["height"]) != CANVAS_SIZE or spec.get("dpi") != DPI:
+                raise ApiError(409, "Original-art proof specification changed.")
+            now = self.clock()
+            cached = self.source_cache
+            if cached and cached[0] == file_id and now-cached[1] < SEED_TTL:
+                data = cached[2]
+            else:
+                self.source_cache = None
+                info = self.remote("GET", "/files/"+file_id)
+                if (str(info.get("id")) != file_id or
+                        (info.get("width"), info.get("height")) != SOURCE_SIZE or
+                        info.get("mime_type") != "image/png" or
+                        info.get("status") != "ok" or info.get("is_temporary") or
+                        not panel_url(info.get("url"))):
+                    raise ApiError(409, "Original source metadata is not verified.")
+                data = self.downloader(info["url"])
+                if not isinstance(data, bytes) or len(data)>PANEL_LIMIT or hashlib.sha256(data).hexdigest()!=SOURCE_SHA256:
+                    raise ApiError(409, "Original source digest is not verified.")
+                self.source_cache = (file_id, now, data)
+            candidate = self.candidate_composer(data, job["design"][1])
+            if not isinstance(candidate, bytes) or not 0<len(candidate)<=PANEL_LIMIT:
+                raise ApiError(409, "Original-art proof exceeds preview limits.")
+            LOG.info("Verified original artwork candidate rendered for sandbox mockup")
+            return candidate
+        except (ApiError, CheckoutError, KeyError, StopIteration, TypeError, ValueError, OSError):
+            # No exception text, signed URLs, names or image bytes in logs.
+            LOG.info("Original artwork candidate unavailable; using template preview artwork")
+            return None
+        finally:
+            self.source_lock.release()
+
     def start(self,size,name):
         if size not in SIZES:
             raise ApiError(400,"Choose a jacket size.")
@@ -375,9 +429,14 @@ class Renderer:
                 base=os.environ.get("PUBLIC_BASE_URL","").rstrip("/")
                 if base!="https://steel-crown-printful-preview.onrender.com":
                     raise ApiError(503,"Print artwork hosting is not configured yet.")
-                back=self.composer(self.downloader(refs["back"]),job["design"][1])
+                back=self.original_back_candidate(job)
+                artwork_source="original_source_candidate"
+                if back is None:
+                    back=self.composer(self.downloader(refs["back"]),job["design"][1])
+                    artwork_source="template_preview"
                 with self.lock:
                     job["art"]={"back":back}
+                    job["artwork_source"]=artwork_source
                 payload["files"]=[]
                 for placement,url in refs.items():
                     if placement not in expected or placement=="label_inside":
@@ -418,6 +477,7 @@ class Renderer:
     def public(self,job):
         return {"id":job["id"],"status":job["status"],"size":job["design"][0],
                 "personalized":bool(job["design"][1]),"images":job["images"],
+                "artwork_source":job.get("artwork_source"),
                 "poll_after_seconds":POLL_INTERVAL,
                 "phase":"preparing_artwork" if job["stage"] in ("template_ready","template_pending","named_ready","submitting") and job["design"][1] else "rendering"}
 
