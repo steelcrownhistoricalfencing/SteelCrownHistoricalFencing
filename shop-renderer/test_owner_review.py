@@ -68,11 +68,14 @@ class HatRenderer:
     def __init__(self):
         self.calls=[]
         self.variant=888
+        self.costs={"currency":"USD","subtotal":12,"shipping":4.69,"total":16.69}
     def review_template(self):
         self.calls.append(("GET", "/product-templates/112524645", None))
         return 112524645, {"M":10879}
     def remote(self, method, path, body=None):
         self.calls.append((method,path,body))
+        if (method,path)==("POST","/orders/estimate-costs"):
+            return {"costs":deepcopy(self.costs)}
         if method!="GET" or path!="/store/products/@6b2967b4a1dbf2":
             raise AssertionError("Never dispatch an actual order")
         return {"sync_product":{"external_id":"6b2967b4a1dbf2"},
@@ -181,14 +184,20 @@ class OwnerReviewTests(unittest.TestCase):
         self.assertEqual(self.checkout.webhook(raw,sig),{"received":True})
         self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
         self.assertEqual(len(self.stripe.writes),2) # payment marker + one simulation
-        self.assertEqual(len(self.renderer.calls),1)
+        self.assertEqual(len(self.renderer.calls),2)
+        self.assertEqual(self.renderer.calls[-1][:2],("POST","/orders/estimate-costs"))
         fields=self.stripe.writes[-1]
+        self.assertEqual(fields["sc_cost_state"],"positive")
+        self.assertEqual(fields["sc_cost_total"],"1669")
         self.assertEqual(fields["sc_review_auto_by"],"automatic")
         self.assertNotIn(ADDRESS["line1"], str(fields))
         self.assertNotIn("sandbox@example.com", str(fields))
         _,_,body=self.call(credentials=auth())
         self.assertIn("Automatically processed (sandbox)",body)
         self.assertIn("Processed",body)
+        self.assertIn("Estimated fulfillment costs",body)
+        self.assertIn("$16.69",body)
+        self.assertIn("$7.50",body)
         self.assertNotIn("Run sandbox processing",body)
         self.assertNotIn("Shipping notification preview",body)
         self.assertNotIn("Simulate owner approval",body)
@@ -200,8 +209,71 @@ class OwnerReviewTests(unittest.TestCase):
         self.stripe.sessions[SID]=paid_session(SID,[{**JACKET,"name":"","preview_id":""},HAT])
         self.checkout.webhook(*signed_review_event())
         self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
-        self.assertEqual({call[0] for call in self.renderer.calls},{"GET"})
-        self.assertEqual(len(self.renderer.calls),2)
+        self.assertEqual(self.renderer.calls[-1][:2],("POST","/orders/estimate-costs"))
+        self.assertEqual(len(self.renderer.calls),3)
+        self.assertEqual(self.renderer.calls[-1][2]["items"],[{"product_template_id":112524645,"variant_id":10879,"quantity":1},{"sync_variant_id":888,"quantity":1}])
+
+    def test_readonly_quote_omits_contact_information_and_never_order_id(self):
+        self.checkout.webhook(*signed_review_event())
+        method,path,payload=self.renderer.calls[-1]
+        self.assertEqual((method,path),("POST","/orders/estimate-costs"))
+        self.assertEqual(set(payload),{"recipient","shipping","items"})
+        self.assertEqual(payload["recipient"]["name"],"Sandbox estimate")
+        self.assertNotIn("email",payload["recipient"])
+        self.assertNotIn("Synthetic recipient",str(payload))
+        self.assertEqual(payload["recipient"]["address1"],ADDRESS["line1"])
+        self.assertEqual(payload["items"],[{"sync_variant_id":888,"quantity":1}])
+        self.assertEqual(payload["shipping"],"STANDARD")
+
+    def test_quote_problem_never_invents_a_profit_or_dispatches_an_order(self):
+        original=self.renderer.remote
+        cases=[({"currency":"USD","shipping":"5.00","total":"15.00"},"shipping_mismatch"),
+               ({"currency":"USD","shipping":"4.69","total":"25.00"},"no_margin"),
+               ({"currency":"EUR","shipping":"4.69","total":"12.00"},"unavailable"),
+               ({"currency":"USD","shipping":"4.69","total":"NaN"},"unavailable")]
+        for costs,expected in cases:
+            self.stripe.sessions[SID]=paid_session()
+            self.renderer.calls.clear()
+            self.renderer.costs=costs
+            self.checkout.webhook(*signed_review_event())
+            meta=self.stripe.sessions[SID]["metadata"]
+            self.assertEqual(meta["sc_cost_state"],expected)
+            self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+            self.assertEqual(self.renderer.calls[-1][:2],("POST","/orders/estimate-costs"))
+            _,_,body=self.call(credentials=auth())
+            if expected=="shipping_mismatch":self.assertIn("Shipping estimate differs",body)
+            elif expected=="no_margin":self.assertIn("-$0.81",body)
+            else:self.assertIn("cost has not been verified",body)
+
+    def test_transport_rejects_all_actual_order_paths(self):
+        from server import printful, ApiError
+        with patch("server.urlopen") as network:
+            for method,path in (("POST","/orders"),("POST","/orders?confirm=false"),
+                                ("POST","/orders/123/confirm"),("PUT","/orders/123"),
+                                ("DELETE","/orders/123")):
+                with self.assertRaises(ApiError):printful(method,path,{})
+            network.assert_not_called()
+
+    def test_quote_scope_failure_and_tampered_metadata(self):
+        original=self.renderer.remote
+        def remote(method,path,body=None):
+            if path=="/orders/estimate-costs":
+                raise RuntimeError("private scope details")
+            return original(method,path,body)
+        self.renderer.remote=remote
+        self.checkout.webhook(*signed_review_event())
+        self.assertEqual(self.stripe.sessions[SID]["metadata"]["sc_cost_state"],"unavailable")
+        self.assertNotIn("private scope details",str(self.stripe.writes))
+        _,_,body=self.call(credentials=auth())
+        self.assertIn("cost has not been verified",body)
+        # Must not trust altered provider estimate metadata.
+        self.stripe.sessions[SID]=paid_session()
+        self.renderer.remote=original
+        self.checkout.webhook(*signed_review_event())
+        self.stripe.sessions[SID]["metadata"]["sc_cost_total"]="1"
+        _,_,body=self.call(credentials=auth())
+        self.assertIn("cost has not been verified",body)
+        self.assertNotIn("$0.01",body)
 
     def test_named_mixed_and_owner_hold_never_auto_process(self):
         self.checkout.webhook(*signed_review_event(JID))

@@ -57,7 +57,10 @@ def main():
                             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                             if os.environ.get("REVIEW_SCREENSHOTS"):
                                 page.screenshot(path=str(directory/f"auto-{width}-{scheme}.png"),full_page=True)
-                            assert all(method=="GET" for method,_,_ in renderer.calls)
+                            assert page.get_by_text("Estimated fulfillment costs",exact=True).is_visible()
+                            assert page.get_by_text("$16.69",exact=True).is_visible()
+                            assert all(method=="GET" or (method,path)==("POST","/orders/estimate-costs")
+                                       for method,path,_ in renderer.calls)
                             print(width,scheme,"passed")
                         finally:
                             context.close()
