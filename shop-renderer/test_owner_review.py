@@ -205,6 +205,73 @@ class OwnerReviewTests(unittest.TestCase):
         self.assertEqual(restored.auto_process(SID),"auto_ready")
         self.assertEqual(len(self.stripe.writes),2)
 
+    def test_checkout_return_recovers_missing_webhook_and_late_event_is_idempotent(self):
+        token="a"*64
+        meta=self.stripe.sessions[SID]["metadata"]
+        meta["sc_access"]=digest(token)
+        for key in ("sc_test_recorded","sc_fulfillment","sc_draft_ref"):
+            meta.pop(key)
+        with self.assertRaises(CheckoutError):
+            self.checkout.status({"session_id":SID,"access_token":"b"*64})
+        self.assertEqual(self.stripe.writes,[])
+        self.assertTrue(self.checkout.status({"session_id":SID,"access_token":token})["recorded"])
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+        self.assertEqual(len(self.stripe.writes),2)
+        self.checkout.webhook(*signed_review_event())
+        self.checkout.status({"session_id":SID,"access_token":token})
+        self.assertEqual(len(self.stripe.writes),2)
+        self.assertEqual(len(self.renderer.calls),2)
+
+    def test_checkout_return_cannot_recover_incorrect_shipping_or_live_session(self):
+        token="a"*64
+        session=self.stripe.sessions[SID]
+        session["metadata"]["sc_access"]=digest(token)
+        session["metadata"].pop("sc_test_recorded")
+        session["metadata"]["sc_shipping_hash"]="bad"
+        with self.assertRaises(CheckoutError):
+            self.checkout.status({"session_id":SID,"access_token":token})
+        session["metadata"]["sc_shipping_hash"]=address_hash(KEY,SID,ADDRESS)
+        session["livemode"]=True
+        with self.assertRaises(CheckoutError):
+            self.checkout.status({"session_id":SID,"access_token":token})
+        self.assertEqual(self.stripe.writes,[])
+        self.assertEqual(self.renderer.calls,[])
+
+    def test_checkout_return_blocks_personalized_mixed_order(self):
+        token="a"*64
+        meta=self.stripe.sessions[JID]["metadata"]
+        meta["sc_access"]=digest(token)
+        for key in ("sc_test_recorded","sc_fulfillment","sc_draft_ref"):
+            meta.pop(key)
+        self.assertTrue(self.checkout.status({"session_id":JID,"access_token":token})["recorded"])
+        self.assertEqual(verified_state(self.stripe.sessions[JID],KEY),"blocked")
+        self.assertEqual(len(self.stripe.writes),1)
+        self.assertEqual(self.renderer.calls,[])
+
+    def test_checkout_return_reports_recorded_payment_even_if_review_provider_fails(self):
+        token="a"*64
+        meta=self.stripe.sessions[SID]["metadata"]
+        meta["sc_access"]=digest(token)
+        for key in ("sc_test_recorded","sc_fulfillment","sc_draft_ref"):
+            meta.pop(key)
+        original=self.renderer.remote
+        self.renderer.remote=Mock(side_effect=RuntimeError("private provider failure"))
+        result=self.checkout.status({"session_id":SID,"access_token":token})
+        self.assertTrue(result["recorded"])
+        self.assertTrue(result["paid"])
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_error")
+        self.renderer.remote=original
+        self.checkout.webhook(*signed_review_event())
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+
+    def test_checkout_return_does_not_reopen_an_owner_hold(self):
+        token="a"*64
+        self.stripe.sessions[SID]["metadata"]["sc_access"]=digest(token)
+        self.assertEqual(self.submit("hold")[0],303)
+        self.assertTrue(self.checkout.status({"session_id":SID,"access_token":token})["recorded"])
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"held")
+        self.assertEqual(self.renderer.calls,[])
+
     def test_unnamed_jacket_and_hat_auto_mixed(self):
         self.stripe.sessions[SID]=paid_session(SID,[{**JACKET,"name":"","preview_id":""},HAT])
         self.checkout.webhook(*signed_review_event())
