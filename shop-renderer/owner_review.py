@@ -25,7 +25,8 @@ from shipping_checkout import is_form, lines_from, verify_form
 PATH = "/owner/orders"
 ORIGIN = "https://steel-crown-printful-preview.onrender.com"
 USERS = {"chris": "SHOP_OWNER_CHRIS_PASSWORD", "jennifer": "SHOP_OWNER_JENNIFER_PASSWORD"}
-PASSWORD = re.compile(r"[A-Za-z0-9_-]{32,128}")
+# Sandbox only; require stronger authentication before accepting live orders.
+PASSWORD = re.compile(r"[\x21-\x7e]{12,128}")
 STATES = {"queued", "draft_ready", "held", "approved", "shipped"}
 LABELS = {
     "queued": "Awaiting draft review",
