@@ -11,7 +11,7 @@ from wsgiref.simple_server import make_server
 from checkout import Checkout
 from owner_review import OwnerReview, PATH
 from server import application_factory
-from test_owner_review import ReviewStripe, HatRenderer, OWNER, SID
+from test_owner_review import ReviewStripe, HatRenderer, OWNER, SID, signed_review_event
 
 
 def main():
@@ -37,23 +37,26 @@ def main():
                             page=context.new_page()
                             page.goto(url+PATH)
                             page.get_by_text("Jacket production artwork required",exact=True).wait_for()
-                            assert page.get_by_text("Awaiting draft review",exact=True).is_visible()
-                            assert page.get_by_role("button",name="Prepare sandbox draft").count()==1
+                            assert page.get_by_text("Awaiting sandbox processing",exact=True).is_visible()
+                            assert page.get_by_role("button",name="Run sandbox processing").count()==1
                             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                             if os.environ.get("REVIEW_SCREENSHOTS"):
                                 directory=Path(os.environ["REVIEW_SCREENSHOTS"])
                                 directory.mkdir(parents=True,exist_ok=True)
                                 page.screenshot(path=str(directory/f"review-{width}-{scheme}.png"),full_page=True)
-                            page.get_by_role("button",name="Prepare sandbox draft").click()
-                            page.get_by_text("Sandbox draft prepared",exact=True).wait_for()
-                            page.get_by_role("button",name="Simulate owner approval").click()
-                            page.get_by_text("Sandbox approval recorded",exact=True).wait_for()
-                            page.get_by_role("button",name="Simulate shipment").click()
-                            page.get_by_text("Shipment simulated",exact=True).wait_for()
-                            page.get_by_text("Shipping notification preview",exact=True).click()
-                            assert page.get_by_text("SANDBOX PREVIEW — no shipment or email sent.",exact=False).is_visible()
-                            assert stripe.sessions[SID]["metadata"]["sc_review_state"]=="shipped"
-                            assert len(stripe.writes)==3
+                            # Simulate a real signed payment webhook; the owner
+                            # never clicks a review or shipment button.
+                            checkout.webhook(*signed_review_event())
+                            page.reload()
+                            page.get_by_text("Automatically processed (sandbox)",exact=True).wait_for()
+                            assert page.get_by_role("button",name="Run sandbox processing").count()==0
+                            assert page.get_by_role("button",name="Simulate owner approval").count()==0
+                            assert stripe.sessions[SID]["metadata"]["sc_review_state"]=="auto_ready"
+                            assert len(stripe.writes)==1
+                            assert page.get_by_text("Jacket production artwork required",exact=True).is_visible()
+                            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+                            if os.environ.get("REVIEW_SCREENSHOTS"):
+                                page.screenshot(path=str(directory/f"auto-{width}-{scheme}.png"),full_page=True)
                             assert all(method=="GET" for method,_,_ in renderer.calls)
                             print(width,scheme,"passed")
                         finally:

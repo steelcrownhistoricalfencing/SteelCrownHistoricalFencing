@@ -185,6 +185,8 @@ class Checkout:
         self.requests = deque()
         self.status_requests = deque()
         self.shipping_lock = threading.Lock()
+        # Bound by the WSGI factory to the sandbox-only review worker.
+        self.automatic_review = None
         self.shipping_form = (os.environ.get("STRIPE_TEST_SHIPPING_FORM") == "1"
                               if shipping_form is None else shipping_form)
 
@@ -337,4 +339,10 @@ class Checkout:
                                      "sc_fulfillment": "sandbox_review_only",
                                      "sc_artwork": artwork}},
                                  "sc-test-record-" + session["id"])
+            from shipping_checkout import is_form
+            if (self.automatic_review is not None and is_form(session)
+                    and event.get("type") in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}):
+                # The marker is durable before we attempt the simulation. A
+                # webhook retry can resume after an interrupted processing run.
+                self.automatic_review(session["id"])
         return {"received": True}

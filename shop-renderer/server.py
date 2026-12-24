@@ -501,6 +501,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None)
     checkout = checkout or Checkout(renderer)
     shipping = shipping or ShippingQuotes(renderer)
     owner = owner or OwnerReview(checkout, renderer)
+    checkout.automatic_review = owner.auto_process
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
