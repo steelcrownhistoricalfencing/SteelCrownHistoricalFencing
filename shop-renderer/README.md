@@ -135,3 +135,19 @@ geometry, resulting front and all plain panels including inside label,
 stitch settings, Printful preview and a physical sample. Validate the real provider mockups against the physical sample, and keep
 production candidate artifacts secure and durable. Neither the prototype nor the current sandbox submits a
 real order or uses this generated file in fulfillment.
+
+
+### Sandbox checkout-return recovery
+
+A signed webhook remains the primary automatic review trigger. If it is
+delayed or missed, the customer's original checkout return token authorizes a
+read of that exact test Checkout Session from Stripe. A paid shipping session
+must pass the same server-owned amount, shipping address fingerprint and
+test-mode checks. The return can then record the same idempotent sandbox
+metadata and resume an eligible queued standard order, without creating an
+order, taking a payment, overriding an owner hold or requiring a second
+checkout. The late signed webhook is safe to replay. If simulation fails
+after recording payment, report the recorded payment, not a failed charge;
+the signed webhook can retry or the owner can inspect the exception.
+Personalized orders remain blocked. Neither route replaces durable
+production fulfillment reconciliation.
