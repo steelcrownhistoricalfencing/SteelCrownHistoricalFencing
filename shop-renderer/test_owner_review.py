@@ -103,11 +103,22 @@ class OwnerReviewTests(unittest.TestCase):
         return self.call("POST",credentials=auth(user),fields=fields,**kwargs)
     def test_disabled_requires_distinct_strong_credentials(self):
         for cfg in ({},{"SHOP_OWNER_CHRIS_PASSWORD":"weak"},
+                    {"SHOP_OWNER_CHRIS_PASSWORD":"x"*11},
+                    {"SHOP_OWNER_CHRIS_PASSWORD":"x"*129},
+                    {"SHOP_OWNER_CHRIS_PASSWORD":"x"*11+" "},
                     {"SHOP_OWNER_CHRIS_PASSWORD":"x"*40,"SHOP_OWNER_JENNIFER_PASSWORD":"x"*40}):
             owner=OwnerReview(self.checkout,self.renderer,cfg)
             app=application_factory(self.renderer,self.checkout,owner=owner)
             self.assertEqual(self.call(credentials=auth(),app=app)[0],404)
         self.assertEqual(self.stripe.reads,0)
+    def test_twelve_character_sandbox_password_accepts_punctuation(self):
+        password = "TestOnly!9_A"  # fictional fixture, exactly 12 characters
+        self.assertEqual(len(password),12)
+        owner=OwnerReview(self.checkout,self.renderer,{"SHOP_OWNER_CHRIS_PASSWORD":password})
+        app=application_factory(self.renderer,self.checkout,owner=owner)
+        self.assertEqual(self.call(app=app)[0],401)
+        self.assertEqual(self.call(credentials=auth(password=password),app=app)[0],200)
+        self.assertEqual(self.call(credentials=auth(password=password[:-1]),app=app)[0],401)
     def test_access_control_and_no_private_data_leak(self):
         code,headers,body=self.call()
         self.assertEqual(code,401)
