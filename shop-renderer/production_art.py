@@ -2,8 +2,8 @@
 
 Inputs are the original artwork and a validated lettering string. No network,
 storage, file upload, mockup API, or Printful order submission occurs here.
-Keep customer-named candidates private, and do not load this module from the
-sandbox renderer until physical placement and production proofs are approved.
+Keep customer-named candidates private. The sandbox renderer may use candidates
+for provider mockups only; production fulfillment remains prohibited.
 """
 import hashlib
 import io
