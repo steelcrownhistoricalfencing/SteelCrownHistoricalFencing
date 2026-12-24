@@ -2,6 +2,9 @@
 import base64
 from copy import deepcopy
 import io
+import hashlib
+import hmac
+import time
 import json
 import unittest
 from unittest.mock import Mock, patch
@@ -77,6 +80,14 @@ class HatRenderer:
                                   "external_id":"6b2967b4a1dc75"}]}
 
 
+def signed_review_event(sid=SID, *, live=False, kind="checkout.session.completed"):
+    tick = int(time.time())
+    raw = json.dumps({"id":"evt_test_owner_auto","object":"event","type":kind,"livemode":live,
+                      "data":{"object":{"id":sid,"metadata":{"sc_mode":MARKER}}}}).encode()
+    sig = hmac.new(KEY.encode(),str(tick).encode()+b"."+raw,hashlib.sha256).hexdigest()
+    return raw, f"t={tick},v1={sig}"
+
+
 def auth(user="chris",password=None):
     if password is None:password=OWNER["SHOP_OWNER_"+user.upper()+"_PASSWORD"]
     return "Basic "+base64.b64encode((user+":"+password).encode()).decode()
@@ -134,7 +145,7 @@ class OwnerReviewTests(unittest.TestCase):
                         "never-show-test-secret",OWNER["SHOP_OWNER_CHRIS_PASSWORD"]):
             self.assertNotIn(private,body)
         self.assertIn("Jacket production artwork required",body)
-        self.assertIn("Prepare sandbox draft",body)
+        self.assertIn("Run sandbox processing",body)
         self.assertIn("SANDBOX",body)
         self.assertIn("$24.19",body)
         self.assertNotIn("Shipping notification preview",body)
@@ -143,7 +154,7 @@ class OwnerReviewTests(unittest.TestCase):
         self.assertEqual(self.call(query=query)[0],401)
         code,headers,body=self.call(credentials=auth(),query=query)
         self.assertEqual(code,200)
-        self.assertIn("Prepare sandbox draft",body)
+        self.assertIn("Run sandbox processing",body)
         self.assertNotIn("chatgpt.com",body)
         self.assertNotIn("utm_source",body)
         self.assertEqual(self.call(credentials=auth(),query=query+"&notice=draft_ready")[0],200)
@@ -158,6 +169,110 @@ class OwnerReviewTests(unittest.TestCase):
         self.assertEqual(self.submit("approve")[0],409)
         self.assertEqual(self.stripe.writes,[])
         self.assertEqual(self.renderer.calls,[])
+    def test_paid_webhook_automatically_processes_standard_order_once(self):
+        meta=self.stripe.sessions[SID]["metadata"]
+        for key in ("sc_test_recorded","sc_fulfillment","sc_draft_ref"):
+            meta.pop(key)
+        raw,sig=signed_review_event()
+        with self.assertRaises(CheckoutError):
+            self.checkout.webhook(raw,"invalid")
+        self.assertEqual(self.stripe.writes,[])
+        self.assertEqual(self.checkout.webhook(raw,sig),{"received":True})
+        self.assertEqual(self.checkout.webhook(raw,sig),{"received":True})
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+        self.assertEqual(len(self.stripe.writes),2) # payment marker + one simulation
+        self.assertEqual(len(self.renderer.calls),1)
+        fields=self.stripe.writes[-1]
+        self.assertEqual(fields["sc_review_auto_by"],"automatic")
+        self.assertNotIn(ADDRESS["line1"], str(fields))
+        self.assertNotIn("sandbox@example.com", str(fields))
+        _,_,body=self.call(credentials=auth())
+        self.assertIn("Automatically processed (sandbox)",body)
+        self.assertIn("Processed",body)
+        self.assertNotIn("Run sandbox processing",body)
+        self.assertNotIn("Shipping notification preview",body)
+        self.assertNotIn("Simulate owner approval",body)
+        restored=OwnerReview(self.checkout,self.renderer,OWNER)
+        self.assertEqual(restored.auto_process(SID),"auto_ready")
+        self.assertEqual(len(self.stripe.writes),2)
+
+    def test_unnamed_jacket_and_hat_auto_mixed(self):
+        self.stripe.sessions[SID]=paid_session(SID,[{**JACKET,"name":"","preview_id":""},HAT])
+        self.checkout.webhook(*signed_review_event())
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+        self.assertEqual({call[0] for call in self.renderer.calls},{"GET"})
+        self.assertEqual(len(self.renderer.calls),2)
+
+    def test_named_mixed_and_owner_hold_never_auto_process(self):
+        self.checkout.webhook(*signed_review_event(JID))
+        self.assertEqual(verified_state(self.stripe.sessions[JID],KEY),"blocked")
+        self.assertEqual(self.submit("auto",JID)[0],409)
+        self.assertEqual(self.submit("hold")[0],303)
+        self.checkout.webhook(*signed_review_event())
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"held")
+        self.assertEqual(self.renderer.calls,[])
+        self.assertEqual(len(self.stripe.writes),1)
+        self.assertEqual(self.submit("auto")[0],303)
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+
+    def test_mapping_error_only_retried_by_owner(self):
+        original=self.renderer.remote
+        self.renderer.remote=Mock(return_value={"sync_product":{}})
+        self.checkout.webhook(*signed_review_event())
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_error")
+        self.checkout.webhook(*signed_review_event())
+        self.assertEqual(self.renderer.remote.call_count,1)
+        self.assertEqual(len(self.stripe.writes),1)
+        _,_,body=self.call(credentials=auth())
+        self.assertIn("Retry sandbox processing",body)
+        self.renderer.remote=original
+        self.assertEqual(self.submit("auto")[0],303)
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+
+    def test_transient_provider_failure_retried_by_stripe(self):
+        original=self.renderer.remote
+        self.renderer.remote=Mock(side_effect=RuntimeError("private upstream error"))
+        with self.assertRaisesRegex(CheckoutError,"will be retried"):
+            self.checkout.webhook(*signed_review_event())
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_error")
+        self.assertNotIn("private upstream error",str(self.stripe.writes))
+        self.renderer.remote=original
+        self.checkout.webhook(*signed_review_event())
+        self.checkout.webhook(*signed_review_event())
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+        self.assertEqual(len(self.stripe.writes),2)
+
+    def test_unpaid_bad_amount_live_or_failed_event_cannot_auto_process(self):
+        for kind in ("checkout.session.async_payment_failed","checkout.session.expired"):
+            self.checkout.webhook(*signed_review_event(kind=kind))
+        for field in ("amount_total","livemode","payment_status"):
+            self.stripe.sessions[SID]=paid_session()
+            if field=="amount_total":self.stripe.sessions[SID][field]+=1
+            elif field=="livemode":self.stripe.sessions[SID][field]=True
+            else:self.stripe.sessions[SID][field]="unpaid"
+            try:self.checkout.webhook(*signed_review_event())
+            except CheckoutError:pass
+        self.stripe.sessions[SID]=paid_session()
+        with self.assertRaises(CheckoutError):
+            self.checkout.webhook(*signed_review_event(live=True))
+        self.assertEqual(self.stripe.writes,[])
+        self.assertEqual(self.renderer.calls,[])
+
+    def test_owner_legacy_recovery_one_click_and_csrf(self):
+        self.assertEqual(self.submit("prepare")[0],303)
+        self.assertEqual(self.submit("auto",fields={"csrf":"bad"})[0],403)
+        self.assertEqual(self.submit("auto")[0],303)
+        self.assertEqual(self.submit("auto")[0],303)
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+        self.assertEqual(len(self.stripe.writes),2)
+
+    def test_existing_completed_order_never_overwritten(self):
+        self.assertEqual(self.submit("prepare")[0],303)
+        self.assertEqual(self.submit("approve")[0],303)
+        self.assertEqual(self.submit("ship")[0],303)
+        self.checkout.webhook(*signed_review_event())
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"shipped")
+        self.assertEqual(len(self.stripe.writes),3)
     def test_complete_simulated_workflow_is_durable_and_replay_safe(self):
         self.assertEqual(self.submit("prepare")[0],303)
         self.assertEqual(self.submit("prepare")[0],303)
