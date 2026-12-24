@@ -138,6 +138,19 @@ class OwnerReviewTests(unittest.TestCase):
         self.assertIn("SANDBOX",body)
         self.assertIn("$24.19",body)
         self.assertNotIn("Shipping notification preview",body)
+    def test_tracking_parameter_ignored_only_on_authenticated_get(self):
+        query="utm_source=chatgpt.com"
+        self.assertEqual(self.call(query=query)[0],401)
+        code,headers,body=self.call(credentials=auth(),query=query)
+        self.assertEqual(code,200)
+        self.assertIn("Prepare sandbox draft",body)
+        self.assertNotIn("chatgpt.com",body)
+        self.assertNotIn("utm_source",body)
+        self.assertEqual(self.call(credentials=auth(),query=query+"&notice=draft_ready")[0],200)
+        for invalid in (query+"&utm_source=",query+"&unexpected=1",
+                        "after=abc&after=def", "utm_source="+"a"*2048):
+            self.assertEqual(self.call(credentials=auth(),query=invalid)[0],400)
+        self.assertEqual(self.stripe.writes,[])
     def test_origin_csrf_and_invalid_action_fail_closed(self):
         self.assertEqual(self.submit("prepare",origin="https://evil.invalid")[0],403)
         self.assertEqual(self.submit("prepare",fields={"csrf":"bad"})[0],403)
