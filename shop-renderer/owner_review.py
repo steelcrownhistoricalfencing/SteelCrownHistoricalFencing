@@ -64,7 +64,7 @@ def money(cents):
 
 
 def verified_state(session, secret):
-    """Only the signed-webhook-confirmed, paid shipping flow can enter review."""
+    """Only the provider-verified, recorded paid shipping flow can enter review."""
     meta = session.get("metadata") or {}
     sid = session.get("id")
     if (not valid_token(SESSION, sid) or session.get("livemode") is not False
