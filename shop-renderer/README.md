@@ -151,3 +151,26 @@ after recording payment, report the recorded payment, not a failed charge;
 the signed webhook can retry or the owner can inspect the exception.
 Personalized orders remain blocked. Neither route replaces durable
 production fulfillment reconciliation.
+
+
+### Private original-artwork provisioning
+
+The owner-only `/owner/artwork` page provides a bounded multipart upload for
+the exact reviewed `Steel_Crown_Logo_150DPI.png` file. Owner authentication,
+same-origin POST and CSRF protection are required, and the fixed SHA-256 digest
+must match before anything is written. Uploaded names are ignored. The original
+is saved atomically with private directory/file permissions and reverified
+when read; no original-file download route exists. The renderer prefers the
+verified local source and still checks the Printful template revision, back
+placement dimensions and DPI. Only temporary personalized mockup art is passed
+to the mockup API. Production remains blocked.
+
+On the current free instance, the default private directory is temporary and
+can be lost when the service restarts, sleeps or deploys. For future production,
+mount private durable storage and configure `SHOP_ARTWORK_DIR` to a dedicated
+owner-only subdirectory of that disk; keep a backup of both original files.
+Do not put original artwork, customer-named files or credentials in the public
+website repository. Do not treat a successful upload or rendered preview as a
+production approval. If local artwork is absent, an authenticated Printful file
+record may supply an allowlisted URL; only exact digest-matching bytes will be
+accepted, including when Printful labels the original URL as a preview.
