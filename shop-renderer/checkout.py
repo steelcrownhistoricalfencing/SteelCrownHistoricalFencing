@@ -286,6 +286,38 @@ class Checkout:
         except (ValueError, TypeError, CheckoutError):
             return False
 
+    def record_verified_paid(self, session):
+        """Record only a provider-retrieved, verified paid test session.
+
+        Shared by signed webhook and possession-authorized checkout return.
+        The metadata write is deterministic and cannot charge or fulfill.
+        """
+        if (not valid_token(SESSION, session.get("id")) or session.get("livemode") is not False
+                or session.get("status") != "complete" or session.get("payment_status") != "paid"
+                or not self.check_amount(session)):
+            raise CheckoutError(409, "Test checkout payment could not be verified.")
+        meta = session["metadata"]
+        if meta.get("sc_test_recorded") == "1":
+            return session
+        lines = [json.loads(meta[key]) for key in sorted(meta)
+                 if re.fullmatch(r"sc_line_[0-9]", key)]
+        artwork = ("jacket_production_art_required" if any(
+            line["product"] == "team-jacket" and line.get("name") for line in lines)
+            else "jacket_template_review_required" if any(
+                line["product"] == "team-jacket" for line in lines)
+            else "hat_synced_art_review_required")
+        fields = {"sc_test_recorded": "1",
+                  "sc_draft_ref": "sc-" + digest(session["id"])[:24],
+                  "sc_fulfillment": "sandbox_review_only", "sc_artwork": artwork}
+        updated = self.stripe.call("POST", "/v1/checkout/sessions/" + session["id"],
+                                   {"metadata": fields}, "sc-test-record-" + session["id"])
+        if (updated.get("id") != session["id"] or updated.get("livemode") is not False
+                or updated.get("status") != "complete" or updated.get("payment_status") != "paid"
+                or not self.check_amount(updated)
+                or any((updated.get("metadata") or {}).get(k) != v for k,v in fields.items())):
+            raise CheckoutError(409, "Test checkout record could not be verified.")
+        return updated
+
     def status(self, data):
         if not isinstance(data, dict) or set(data) != {"session_id", "access_token"} or not valid_token(ACCESS, data["access_token"]):
             raise CheckoutError(400, "Invalid checkout reference.")
@@ -296,6 +328,23 @@ class Checkout:
                 str(meta.get("sc_access", "")), digest(data["access_token"])):
             raise CheckoutError(403, "This test checkout is not available in this tab.")
         paid = session.get("payment_status") == "paid" and session.get("status") == "complete"
+        from shipping_checkout import is_form
+        if paid and is_form(session):
+            # Stripe may deliver webhooks late (e.g. while the free server
+            # wakes). A customer return with its original access token can
+            # recover the same verified sandbox record via trusted Stripe API.
+            # Never trust a payment status or address sent by the browser.
+            missing = meta.get("sc_test_recorded") != "1"
+            if missing:
+                session = self.record_verified_paid(session)
+                meta = session["metadata"]
+            if self.automatic_review is not None and (missing or meta.get("sc_review_state", "queued") == "queued"):
+                try:
+                    self.automatic_review(session["id"])
+                except CheckoutError:
+                    # Payment is already durably recorded. Provider retry or
+                    # owner intervention must not show a payment failure.
+                    logging.getLogger(__name__).warning("Sandbox review recovery needs a retry")
         return {"mode": "test_only", "status": session.get("status"), "paid": paid,
                 "recorded": paid and meta.get("sc_test_recorded") == "1", "total": session["amount_total"]}
 
@@ -320,25 +369,7 @@ class Checkout:
         if not self.check_amount(session):
             raise CheckoutError(409, "Test checkout amount mismatch.")
         if session.get("status") == "complete" and session.get("payment_status") == "paid":
-            if (session.get("metadata") or {}).get("sc_test_recorded") != "1":
-                # Record a deterministic review reference with the verified order
-                # specifications already stored in Stripe. This is NOT a Printful
-                # draft order; no customer address or production art has been approved.
-                meta = session["metadata"]
-                lines = [json.loads(meta[key]) for key in sorted(meta)
-                         if re.fullmatch(r"sc_line_[0-9]", key)]
-                artwork = ("jacket_production_art_required" if any(
-                    line["product"] == "team-jacket" and line.get("name") for line in lines)
-                    else "jacket_template_review_required" if any(
-                        line["product"] == "team-jacket" for line in lines)
-                    else "hat_synced_art_review_required")
-                self.stripe.call("POST", "/v1/checkout/sessions/" + session["id"],
-                                 {"metadata": {
-                                     "sc_test_recorded": "1",
-                                     "sc_draft_ref": "sc-" + digest(session["id"])[:24],
-                                     "sc_fulfillment": "sandbox_review_only",
-                                     "sc_artwork": artwork}},
-                                 "sc-test-record-" + session["id"])
+            session = self.record_verified_paid(session)
             from shipping_checkout import is_form
             if (self.automatic_review is not None and is_form(session)
                     and event.get("type") in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}):
