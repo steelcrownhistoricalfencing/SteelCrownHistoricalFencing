@@ -266,10 +266,16 @@ class OwnerReview:
             user = self.authenticate(environ.get("HTTP_AUTHORIZATION"))
             method = environ.get("REQUEST_METHOD")
             if method == "GET":
-                query = parse_qs(environ.get("QUERY_STRING", ""), max_num_fields=2)
-                if set(query) - {"after", "notice"} or any(len(v) != 1 for v in query.values()):
+                raw_query = environ.get("QUERY_STRING", "")
+                if len(raw_query) > 2048:
                     raise CheckoutError(400, "Invalid review page.")
-                return respond(200, self.page(user, query.get("after", [None])[0], query.get("notice", [None])[0]))
+                query = parse_qs(raw_query, max_num_fields=3, keep_blank_values=True)
+                if set(query) - {"after", "notice", "utm_source"} or any(len(v) != 1 for v in query.values()):
+                    raise CheckoutError(400, "Invalid review page.")
+                # Chat clients can append a source parameter to a shared link.
+                # Ignore it entirely; do not reflect, store or propagate it.
+                return respond(200, self.page(user, query.get("after", [None])[0] or None,
+                                              query.get("notice", [None])[0] or None))
             if method != "POST":
                 raise CheckoutError(404, "Not found.")
             # Same-origin POST + keyed request token. This route never emits
