@@ -98,3 +98,31 @@ thresholds and account for payment fees and tax; do not automatically fulfill
 an order with missing or adverse cost checks.
 
 Printful API documentation: https://developers.printful.com/docs/#tag/Orders-API
+
+### Offline high-resolution personalized back candidate
+
+The owner-uploaded back and front artwork were located in the Printful
+template's design editor and matched to original saved files (same filenames,
+dimensions and byte sizes). The back logo is `Steel_Crown_Logo_150DPI.png`,
+3000 × 3000 RGBA; the editable layer displays 16.30 × 16.34 inches at
+184 DPI. The front crown is `Steel_Crown_Crown_Only_150DPI.png`,
+3000 × 2143 RGBA; its layer displays 4.89 × 3.49 inches at 614 DPI.
+The two sleeves, details and inside-label layers show black fill. The
+original saved template was not modified.
+
+`production_art.build_back_candidate(source_bytes, name)` generates a
+4650 × 5400 RGB PNG at 150 DPI from the digest-pinned original high-resolution
+back logo, aligning its visible bounds with the previously observed blank
+Printful preview. It adds the same gray lettering in the same relative
+position without enlarging a product mockup or low-resolution panel. The
+candidate was exercised with the matching original local file; source art and
+named output are not committed. Unit tests use synthetic artwork. The
+function is intentionally offline and not imported by the running service.
+
+A full-resolution candidate is **not** production approval: independently
+verify the precise placement, actual size-specific cut-and-sew printfile
+geometry, resulting front and all plain panels including inside label,
+stitch settings, Printful preview and a physical sample. Validate original
+asset retrieval via authenticated file API, and keep candidate artifacts
+secure and durable. Neither the prototype nor the current sandbox submits a
+real order or uses this generated file in fulfillment.
