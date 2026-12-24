@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 from checkout import Checkout, CheckoutError
 from shipping import ShippingQuotes
 from shipping_checkout import update_quote
+from owner_review import OwnerReview, PATH as OWNER_PATH
 
 LOG = logging.getLogger("gunicorn.error")
 
@@ -282,6 +283,16 @@ class Renderer:
         self.metadata_time=self.clock()
         return self.metadata
 
+    def review_template(self):
+        """Fresh read of the exact owner-reviewed, unnamed jacket template."""
+        template = self.remote("GET", f"/product-templates/{TEMPLATE_ID}")
+        if (template.get("id") != TEMPLATE_ID or template.get("product_id") != BOMBER_PRODUCT_ID
+                or template.get("updated_at") != TEMPLATE_REVISION
+                or not isinstance(template.get("available_variant_ids"), list)):
+            raise ApiError(409, "The saved jacket template needs a new artwork review.")
+        allowed = set(template["available_variant_ids"])
+        return TEMPLATE_ID, {size: variant for size, variant in BOMBER_VARIANTS.items() if variant in allowed}
+
     def available(self):
         return bool(os.environ.get("PRINTFUL_TOKEN")) and os.environ.get("PRINTFUL_STORE_ID","").isdigit()
 
@@ -485,14 +496,17 @@ class Renderer:
             return (job.get("status") == "completed" and job.get("design") == (size,name)
                     and job.get("revision") == TEMPLATE_REVISION)
 
-def application_factory(renderer=None, checkout=None, shipping=None):
+def application_factory(renderer=None, checkout=None, shipping=None, owner=None):
     renderer = renderer or Renderer()
     checkout = checkout or Checkout(renderer)
     shipping = shipping or ShippingQuotes(renderer)
+    owner = owner or OwnerReview(checkout, renderer)
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
         path = environ.get("PATH_INFO","")
+        if path == OWNER_PATH:
+            return owner.handle(environ, start_response)
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options","nosniff"),
                    ("Referrer-Policy","no-referrer")]
         if origin in ORIGINS:

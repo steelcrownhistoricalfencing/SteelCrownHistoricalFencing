@@ -125,6 +125,26 @@ class StripeTest:
     def price_id(self, product):
         return self.price_ids[product]
 
+    def review_page(self, after=None):
+        """List complete sandbox Checkout Sessions for the private review queue."""
+        if not self.connected() or self.client is None:
+            raise CheckoutError(503, "Stripe test checkout is awaiting setup.")
+        if after is not None and not valid_token(SESSION, after):
+            raise CheckoutError(400, "Invalid review page.")
+        params = {"status": "complete", "limit": 25}
+        if after:
+            params["starting_after"] = after
+        try:
+            result = self.client.v1.checkout.sessions.list(params).to_dict()
+        except (stripe_sdk.StripeError, OSError, ValueError):
+            raise CheckoutError(502, "Stripe review records are temporarily unavailable.") from None
+        if (not isinstance(result, dict) or not isinstance(result.get("data"), list)
+                or type(result.get("has_more")) is not bool
+                or any(not isinstance(item, dict) or item.get("livemode") is not False
+                       or not valid_token(SESSION, item.get("id")) for item in result["data"])):
+            raise CheckoutError(502, "Stripe returned unexpected review records.")
+        return result["data"], result["has_more"]
+
     def call(self, method, path, fields=None, key=None):
         if not self.connected() or self.client is None:
             raise CheckoutError(503, "Stripe test checkout is awaiting setup.")
@@ -306,7 +326,9 @@ class Checkout:
                 lines = [json.loads(meta[key]) for key in sorted(meta)
                          if re.fullmatch(r"sc_line_[0-9]", key)]
                 artwork = ("jacket_production_art_required" if any(
-                    line["product"] == "team-jacket" for line in lines)
+                    line["product"] == "team-jacket" and line.get("name") for line in lines)
+                    else "jacket_template_review_required" if any(
+                        line["product"] == "team-jacket" for line in lines)
                     else "hat_synced_art_review_required")
                 self.stripe.call("POST", "/v1/checkout/sessions/" + session["id"],
                                  {"metadata": {

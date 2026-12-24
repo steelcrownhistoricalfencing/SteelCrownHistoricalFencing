@@ -1,0 +1,315 @@
+"""Private sandbox order queue. No live payments, emails, or Printful order writes.
+
+Stripe's existing test Checkout Session records are the durable source of truth.
+No customer contact or street address is copied into review metadata. The
+actual Printful draft request is built in memory only, and never transmitted.
+"""
+import base64
+import binascii
+import hashlib
+import hmac
+import html
+import json
+import os
+import re
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlencode
+
+from checkout import CheckoutError, MARKER, SESSION, digest, valid_token
+from fulfillment import draft_review
+from shipping_checkout import is_form, lines_from, verify_form
+
+PATH = "/owner/orders"
+ORIGIN = "https://steel-crown-printful-preview.onrender.com"
+USERS = {"chris": "SHOP_OWNER_CHRIS_PASSWORD", "jennifer": "SHOP_OWNER_JENNIFER_PASSWORD"}
+PASSWORD = re.compile(r"[A-Za-z0-9_-]{32,128}")
+STATES = {"queued", "draft_ready", "held", "approved", "shipped"}
+LABELS = {
+    "queued": "Awaiting draft review",
+    "draft_ready": "Sandbox draft prepared",
+    "held": "On hold",
+    "approved": "Sandbox approval recorded",
+    "shipped": "Shipment simulated",
+    "blocked": "Jacket production artwork required",
+    "unverified": "Payment requires reconciliation",
+}
+ACTIONS = {
+    "prepare": ({"queued", "held"}, "draft_ready", "Prepare sandbox draft"),
+    "hold": ({"queued", "draft_ready"}, "held", "Place on hold"),
+    "approve": ({"draft_ready"}, "approved", "Simulate owner approval"),
+    "ship": ({"approved"}, "shipped", "Simulate shipment"),
+}
+NOTICES = {"draft_ready": "Sandbox draft prepared. Nothing was sent to Printful.",
+           "held": "Sandbox order placed on hold.",
+           "approved": "Sandbox approval recorded. Production remains disabled.",
+           "shipped": "Sandbox shipment simulated. No shipment or email was created."}
+
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def money(cents):
+    return f"${cents // 100:,}.{cents % 100:02d}" if type(cents) is int and cents >= 0 else "—"
+
+
+def verified_state(session, secret):
+    """Only the signed-webhook-confirmed, paid shipping flow can enter review."""
+    meta = session.get("metadata") or {}
+    sid = session.get("id")
+    if (not valid_token(SESSION, sid) or session.get("livemode") is not False
+            or session.get("status") != "complete" or session.get("payment_status") != "paid"
+            or meta.get("sc_test_recorded") != "1" or meta.get("sc_fulfillment") != "sandbox_review_only"
+            or meta.get("sc_draft_ref") != "sc-" + digest(sid)[:24]
+            or not verify_form(session, secret, paid=True)):
+        return "unverified"
+    if any(line["product"] == "team-jacket" and line["name"] for line in lines_from(session)):
+        return "blocked"
+    state = meta.get("sc_review_state", "queued")
+    if state not in STATES:
+        return "unverified"
+    # A previously saved stage cannot be reconstructed from a mere draft flag.
+    if state in {"draft_ready", "approved", "shipped"} and not re.fullmatch(
+            r"[a-f0-9]{64}", str(meta.get("sc_review_hash", ""))):
+        return "unverified"
+    return state
+
+
+def draft_request(plan):
+    """Construct the exact unconfirmed Printful v1 request, never dispatch it."""
+    payload = plan.get("payload")
+    if (plan.get("sandbox_only") is not True or plan.get("state") not in {"hat_art_review_required","template_art_review_required"}
+            or not isinstance(payload, dict) or payload.get("external_id") != plan.get("reference")):
+        raise CheckoutError(409, "Production artwork or product synchronization requires review.")
+    # Explicitly disable both confirmation and update-existing. The future
+    # production transport must reconcile external IDs after ambiguous writes.
+    return {"method": "POST", "path": "/orders?confirm=false&update_existing=false", "payload": payload}
+
+
+class OwnerReview:
+    def __init__(self, checkout, renderer, env=None, clock=time.time):
+        env = os.environ if env is None else env
+        self.checkout, self.renderer, self.clock = checkout, renderer, clock
+        self.passwords = {user: env.get(key, "") for user, key in USERS.items()}
+        self.passwords = {user: pw for user, pw in self.passwords.items() if PASSWORD.fullmatch(pw)}
+        # Require distinct accounts when both are configured.
+        if len(set(self.passwords.values())) != len(self.passwords):
+            self.passwords = {}
+        self.lock = threading.Lock()
+        self.auth_lock = threading.Lock()
+        self.failed = deque()
+
+    def authenticate(self, header):
+        if not self.passwords:
+            raise CheckoutError(404, "Not found.")
+        with self.auth_lock:
+            now = self.clock()
+            while self.failed and now - self.failed[0] >= 60:
+                self.failed.popleft()
+            if len(self.failed) >= 12:
+                raise CheckoutError(429, "Too many sign-in attempts. Wait a minute.")
+            try:
+                if not isinstance(header, str) or not header.startswith("Basic ") or len(header) > 512:
+                    raise ValueError()
+                user, password = base64.b64decode(header[6:], validate=True).decode("utf-8").split(":", 1)
+                expected = self.passwords.get(user, "0" * 32)
+                equal = hmac.compare_digest(password.encode(), expected.encode())
+                if user in self.passwords and equal:
+                    return user
+            except (ValueError, UnicodeError, binascii.Error):
+                pass
+            # Initial browser challenge is not a failed password attempt.
+            if header:
+                self.failed.append(now)
+            raise CheckoutError(401, "Owner sign-in required.")
+
+    def csrf(self, user, sid, action):
+        return hmac.new(self.passwords[user].encode(), f"review:v1:{user}:{sid}:{action}".encode(),
+                        hashlib.sha256).hexdigest()
+
+    def plan_hash(self, session):
+        try:
+            plan = draft_review(session, self.checkout.stripe.webhook, self.renderer)
+            request = draft_request(plan)
+        except CheckoutError:
+            raise
+        except Exception:
+            # The renderer's provider-specific exception must not expose raw
+            # provider details or produce a traceback in the owner UI.
+            raise CheckoutError(502, "Printful product details are temporarily unavailable. No draft was prepared.") from None
+        # Includes exact validated recipient, rate method and synchronized IDs
+        # without persisting the underlying private address or payload.
+        body = json.dumps(request, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hmac.new(self.checkout.stripe.webhook.encode(), ("review:v1:" + body).encode(),
+                        hashlib.sha256).hexdigest()
+
+    def action(self, user, sid, action, csrf):
+        if (not valid_token(SESSION, sid) or action not in ACTIONS or not isinstance(csrf, str)
+                or not hmac.compare_digest(csrf, self.csrf(user, sid, action))):
+            raise CheckoutError(403, "Invalid owner review request.")
+        allowed, target, _ = ACTIONS[action]
+        # The deployed sandbox intentionally has one worker. All owner actions
+        # are serialized here, and their states persist in Stripe across restarts.
+        with self.lock:
+            session = self.checkout.verified(sid)
+            state = verified_state(session, self.checkout.stripe.webhook)
+            if state == target:
+                return target  # double-click or retried request
+            if state not in allowed:
+                raise CheckoutError(409, "This order is not eligible for that review action. Refresh and check its status.")
+            meta = session["metadata"]
+            fields = {"sc_review_state": target,
+                      "sc_review_" + action + "_by": user,
+                      "sc_review_" + action + "_at": str(int(self.clock()))}
+            if action != "hold":
+                fingerprint = self.plan_hash(session)
+                if action == "prepare":
+                    fields["sc_review_hash"] = fingerprint
+                elif not hmac.compare_digest(meta.get("sc_review_hash", ""), fingerprint):
+                    raise CheckoutError(409, "Draft details changed. Do not approve or ship this order.")
+            # Metadata-only update. This cannot submit an order or charge.
+            key = "sc-owner-" + digest(sid + json.dumps(fields, sort_keys=True))
+            updated = self.checkout.stripe.call("POST", "/v1/checkout/sessions/" + sid, {"metadata": fields}, key)
+            if (updated.get("id") != sid or verified_state(updated, self.checkout.stripe.webhook) != target
+                    or any((updated.get("metadata") or {}).get(k) != v for k, v in fields.items())):
+                raise CheckoutError(409, "Review update could not be verified. Refresh before retrying.")
+            return target
+
+    def card(self, user, session):
+        state = verified_state(session, self.checkout.stripe.webhook)
+        sid = session["id"]
+        reference = "sc-" + digest(sid)[:24]
+        # Do not display customer details, payment credentials, client secrets,
+        # or raw Stripe metadata, even within the authenticated dashboard.
+        created = session.get("created")
+        date = datetime.fromtimestamp(created, timezone.utc).strftime("%b %d, %Y · %H:%M UTC") if (
+            type(created) is int and 0 <= created <= 4102444800) else "Date unavailable"
+        badge = f'<span class="status {esc(state)}">{esc(LABELS[state])}</span>'
+        if state == "unverified":
+            return f'<article><header><div><h2>{esc(reference)}</h2><p>{esc(date)}</p></div>{badge}</header><p>Payment, shipping, or webhook verification is incomplete. Inspect this session in the Stripe sandbox. No review actions are available.</p></article>'
+        items, summaries = [], []
+        for item in lines_from(session):
+            if item["product"] == "team-jacket":
+                name = item["name"] or "No lettering"
+                desc = f'Team Jacket · Black · {item["size"]} · {name}'
+            else:
+                desc = f'Dad Hat · {item["color"]} · Adjustable'
+            label = f'{item["quantity"]} × {desc}'
+            items.append(f'<li>{esc(label)}</li>')
+            summaries.append(label)
+        totals = session["total_details"]
+        detail = ("This order contains a personalized jacket. The entire order is blocked until full-resolution "
+                  "production panels are reviewed; no preview artwork may be sent for printing." if state == "blocked" else
+                  "The saved template and synchronized product mappings are rechecked before each simulated draft action. Artwork is not approved for production.")
+        actions = []
+        for action, (allowed, _, label) in ACTIONS.items():
+            if state in allowed:
+                actions.append(f'<form method="post" action="{PATH}"><input type="hidden" name="sid" value="{esc(sid)}"><input type="hidden" name="action" value="{esc(action)}"><input type="hidden" name="csrf" value="{esc(self.csrf(user, sid, action))}"><button class="{"secondary" if action == "hold" else "primary"}">{esc(label)}</button></form>')
+        history = []
+        meta = session["metadata"]
+        for action, (_, _, label) in ACTIONS.items():
+            who, when = meta.get("sc_review_" + action + "_by"), meta.get("sc_review_" + action + "_at")
+            if who in USERS and isinstance(when, str) and when.isdecimal() and int(when) <= 4102444800:
+                stamp = datetime.fromtimestamp(int(when), timezone.utc).strftime("%b %d · %H:%M UTC")
+                history.append(f'<li>{esc(label)} — {esc(who.capitalize())}, {esc(stamp)}</li>')
+        history_html = "<h3>Review activity</h3><ul>" + "".join(history) + "</ul>" if history else ""
+        email = ("Subject: Steel Crown order received\n\n"
+                 + "\n".join(summaries) + "\nMerchandise: " + money(session["amount_subtotal"])
+                 + "\nShipping: " + money(totals["amount_shipping"])
+                 + "\nTotal: " + money(session["amount_total"])
+                 + "\n\nYour order is awaiting organizer review. We'll send tracking when it ships."
+                 + "\n\nSANDBOX PREVIEW — no email sent.")
+        tracking = ("<details><summary>Shipping notification preview</summary><pre>"
+                    + esc("Subject: Steel Crown order shipped\n\nReference: " + reference
+                          + "\nTracking: SIMULATED-" + reference[-8:].upper()
+                          + "\n\nSANDBOX PREVIEW — no shipment or email sent.") + "</pre></details>"
+                    if state == "shipped" else "")
+        return (f'<article><header><div><h2>{esc(reference)}</h2><p>{esc(date)}</p></div>{badge}</header>'
+                f'<ul class="items">{"".join(items)}</ul><div class="totals"><div><span>Merchandise</span><strong>{money(session["amount_subtotal"])}</strong></div>'
+                f'<div><span>Shipping</span><strong>{money(totals["amount_shipping"])}</strong></div>'
+                f'<div><span>Test total</span><strong>{money(session["amount_total"])}</strong></div></div>'
+                f'<p>{esc(detail)}</p><div class="actions">{"".join(actions)}</div>{history_html}'
+                f'<details><summary>Order confirmation preview</summary><pre>{esc(email)}</pre></details>{tracking}</article>')
+
+    def page(self, user, after=None, notice=None):
+        sessions, has_more = self.checkout.stripe.review_page(after)
+        relevant = [s for s in sessions if (s.get("metadata") or {}).get("sc_mode") == MARKER and is_form(s)]
+        cards = "".join(self.card(user, session) for session in relevant)
+        if not cards:
+            cards = '<article><h2>No shipping-aware sandbox orders on this page</h2><p>Paid orders will appear after checkout and webhook verification.</p></article>'
+        pagination = '<nav><a href="' + PATH + '">Newest orders</a>'
+        if has_more and sessions:
+            pagination += ' <a href="' + PATH + '?' + esc(urlencode({"after": sessions[-1]["id"]})) + '">Older orders →</a>'
+        pagination += '</nav>'
+        msg = '<p role="status" class="notice">' + esc(NOTICES[notice]) + '</p>' if notice in NOTICES else ""
+        return document("Order review", f'<header class="top"><div><p class="brand">STEEL CROWN</p><h1>Order review</h1></div><p>Signed in as {esc(user.capitalize())}</p></header>'
+                        '<p class="banner"><strong>Sandbox only.</strong> All draft, approval and shipment actions are simulations. No Printful orders, payments or customer emails are sent.</p>'
+                        '<p>Verified Stripe shipping checkouts · newest first</p>' + msg + cards + pagination)
+
+    def handle(self, environ, start_response):
+        headers = [("Cache-Control", "no-store, private"), ("X-Content-Type-Options", "nosniff"),
+                   ("X-Frame-Options", "DENY"), ("X-Robots-Tag", "noindex, nofollow"),
+                   ("Referrer-Policy", "same-origin"),
+                   ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")]
+        def respond(code, body, extra=()):
+            data = body.encode("utf-8")
+            phrases = {200:"OK",303:"See Other",400:"Bad Request",401:"Unauthorized",403:"Forbidden",
+                       404:"Not Found",409:"Conflict",429:"Too Many Requests",502:"Bad Gateway",503:"Service Unavailable"}
+            start_response(f"{code} {phrases.get(code, 'Error')}", headers + list(extra) +
+                           [("Content-Type","text/html; charset=utf-8"), ("Content-Length",str(len(data)))])
+            return [data]
+        try:
+            user = self.authenticate(environ.get("HTTP_AUTHORIZATION"))
+            method = environ.get("REQUEST_METHOD")
+            if method == "GET":
+                query = parse_qs(environ.get("QUERY_STRING", ""), max_num_fields=2)
+                if set(query) - {"after", "notice"} or any(len(v) != 1 for v in query.values()):
+                    raise CheckoutError(400, "Invalid review page.")
+                return respond(200, self.page(user, query.get("after", [None])[0], query.get("notice", [None])[0]))
+            if method != "POST":
+                raise CheckoutError(404, "Not found.")
+            # Same-origin POST + keyed request token. This route never emits
+            # CORS headers and is not embedded by the public storefront.
+            if environ.get("HTTP_ORIGIN") != ORIGIN:
+                raise CheckoutError(403, "Invalid request origin.")
+            length = int(environ.get("CONTENT_LENGTH") or 0)
+            if not 0 < length <= 2048 or environ.get("CONTENT_TYPE", "").split(";")[0] != "application/x-www-form-urlencoded":
+                raise CheckoutError(400, "Invalid review request.")
+            fields = parse_qs(environ["wsgi.input"].read(length).decode("utf-8"), max_num_fields=3, strict_parsing=True)
+            if set(fields) != {"sid", "action", "csrf"} or any(len(v) != 1 for v in fields.values()):
+                raise CheckoutError(400, "Invalid review request.")
+            notice = self.action(user, fields["sid"][0], fields["action"][0], fields["csrf"][0])
+            return respond(303, document("Review updated", '<p>Review updated.</p><a href="' + PATH + '">Return to orders</a>'),
+                           [("Location", PATH + "?" + urlencode({"notice": notice}))])
+        except CheckoutError as exc:
+            extra = [("WWW-Authenticate", 'Basic realm="Steel Crown sandbox owner review", charset="UTF-8"')] if exc.code == 401 else []
+            return respond(exc.code, document("Order review", f'<h1>Order review</h1><p>{esc(exc.message)}</p><a href="{PATH}">Return to orders</a>'), extra)
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            return respond(400, document("Order review", '<h1>Order review</h1><p>Invalid or incomplete review request.</p>'))
+
+
+def document(title, body):
+    # No JS, third-party assets, tracking, cookies or public-shop links.
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)} · Steel Crown</title><style>
+*{{box-sizing:border-box}} :root{{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif}}
+body{{margin:0;background:#f3f1ef;color:#201e1e}} main{{max-width:960px;margin:0 auto;padding:40px 24px}}
+h1{{font-size:clamp(2rem,5vw,3rem);margin:3px 0}} h2{{font-size:1.05rem;margin:0;overflow-wrap:anywhere}} h3{{font-size:.95rem}}
+p{{line-height:1.5}} .brand{{font-size:.75rem;font-weight:800;letter-spacing:.15em;color:#862d3c;margin:0}}
+.top,article header{{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}}
+.banner{{padding:15px 18px;border-left:4px solid #862d3c;background:#f3e1e2;border-radius:4px}}
+article{{background:#fff;border:1px solid #dcd6d2;border-radius:12px;padding:24px;margin:16px 0;box-shadow:0 2px 4px #00000009}}
+article header p{{color:#68605d;margin:4px 0;font-size:.8rem}} .status{{font-size:.8rem;font-weight:700;padding:5px 10px;border-radius:6px;background:#eee8e2;color:#504536}}
+.status.blocked,.status.unverified{{background:#fbe6e2;color:#8b312a}} .status.approved,.status.shipped{{background:#ddede5;color:#245b3e}}
+.items{{padding-left:20px;line-height:1.6}} .totals{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid #dcd6d2;border-bottom:1px solid #dcd6d2;padding:12px 0;gap:8px}}
+.totals span{{display:block;color:#68605d;font-size:.8rem}} .totals strong{{font-variant-numeric:tabular-nums;font-size:1.1rem}}
+.actions{{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}} button{{font:inherit;font-weight:650;border-radius:6px;padding:10px 14px;cursor:pointer}}
+.primary{{background:#862d3c;border:1px solid #862d3c;color:white}} .secondary{{background:transparent;border:1px solid #9d8c87;color:inherit}}
+.notice{{padding:12px 16px;background:#e1ede5;color:#245b3e;border-radius:6px}}
+details{{margin-top:12px}} summary{{cursor:pointer;font-weight:650}} pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.9rem;padding:12px;border:1px solid #c9c4c1;border-radius:6px}}
+nav{{display:flex;justify-content:space-between;margin:24px 0}} a{{color:#862d3c;font-weight:650}}
+@media(max-width:480px){{main{{padding:24px 12px}}article{{padding:16px}}.actions form,.actions button{{width:100%}}}}
+@media(prefers-color-scheme:dark){{body{{background:#151417;color:#f2eeee}}article{{background:#222126;border-color:#49434a}}article header p,.totals span{{color:#bdb6bd}}.totals{{border-color:#49434a}}.banner{{background:#462a33}}.brand,a{{color:#e29da9}}.primary{{background:#a0394a;border-color:#a0394a}}.status{{background:#403b40;color:#ddd4ce}}}}
+</style></head><body><main>{body}</main></body></html>"""
