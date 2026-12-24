@@ -63,7 +63,7 @@ Before enabling: verify that the shipping form, Stripe.js, CSP, restricted key p
 
 ### Private owner order review (sandbox only)
 
-The owner dashboard is deliberately unavailable until at least one separate strong owner password is configured in Render. Generate a random password in a password manager (32–128 URL-safe ASCII characters: letters, digits, underscores or hyphens). Add one or both of the following environment variables directly in the existing free service, without committing or sending passwords in chat:
+The owner dashboard is deliberately unavailable until at least one separate strong owner password is configured in Render. Choose a unique, preferably randomly generated password (12–128 printable ASCII characters, including punctuation but no spaces). This minimum is for sandbox testing only; prefer a longer password and stronger authentication with MFA before accepting live customer orders. Add one or both of the following environment variables directly in the existing free service, without committing or sending passwords in chat:
 
 - `SHOP_OWNER_CHRIS_PASSWORD` — username `chris`
 - `SHOP_OWNER_JENNIFER_PASSWORD` — username `jennifer`
