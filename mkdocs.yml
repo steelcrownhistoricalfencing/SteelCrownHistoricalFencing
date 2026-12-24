@@ -56,7 +56,7 @@ extra_javascript:
   - assets/js/traditions-interactive.js
   - assets/js/document-print.js
   - assets/js/cart.js?v=20261223-form-fix
-  - assets/js/shop.js
+  - assets/js/shop.js?v=20261224-proof
 
 nav:
   - Home: index.md
