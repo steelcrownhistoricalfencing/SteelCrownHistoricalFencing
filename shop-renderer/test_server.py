@@ -111,7 +111,12 @@ class RendererTest(unittest.TestCase):
             self.now+=901
             info["url"]="https://evil.example/private"
             self.assertIsNone(renderer.original_back_candidate(job))
-            info["url"]=url
+            # A native upload may have no source URL; only an allowlisted
+            # preview URL that returns the exact original bytes is accepted.
+            info["url"]=None
+            info["preview_url"]="https://files.cdn.printful.com/original.png"
+            self.assertEqual(renderer.original_back_candidate(job),b"full resolution proof")
+            self.now+=901
             renderer.downloader=lambda u:b"changed"
             self.assertIsNone(renderer.original_back_candidate(job))
             renderer.downloader=lambda u:raw
