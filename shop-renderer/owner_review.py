@@ -27,9 +27,11 @@ ORIGIN = "https://steel-crown-printful-preview.onrender.com"
 USERS = {"chris": "SHOP_OWNER_CHRIS_PASSWORD", "jennifer": "SHOP_OWNER_JENNIFER_PASSWORD"}
 # Sandbox only; require stronger authentication before accepting live orders.
 PASSWORD = re.compile(r"[\x21-\x7e]{12,128}")
-STATES = {"queued", "draft_ready", "held", "approved", "shipped"}
+STATES = {"queued", "draft_ready", "held", "approved", "shipped", "auto_ready", "auto_error"}
 LABELS = {
-    "queued": "Awaiting draft review",
+    "queued": "Awaiting sandbox processing",
+    "auto_ready": "Automatically processed (sandbox)",
+    "auto_error": "Needs attention",
     "draft_ready": "Sandbox draft prepared",
     "held": "On hold",
     "approved": "Sandbox approval recorded",
@@ -39,11 +41,14 @@ LABELS = {
 }
 ACTIONS = {
     "prepare": ({"queued", "held"}, "draft_ready", "Prepare sandbox draft"),
-    "hold": ({"queued", "draft_ready"}, "held", "Place on hold"),
+    "hold": ({"queued", "draft_ready", "auto_error"}, "held", "Place on hold"),
+    "auto": ({"queued", "draft_ready", "approved", "held", "auto_error"}, "auto_ready", "Run sandbox processing"),
     "approve": ({"draft_ready"}, "approved", "Simulate owner approval"),
     "ship": ({"approved"}, "shipped", "Simulate shipment"),
 }
-NOTICES = {"draft_ready": "Sandbox draft prepared. Nothing was sent to Printful.",
+NOTICES = {"auto_ready": "Sandbox processing completed automatically. Nothing was sent to Printful.",
+           "auto_error": "Sandbox processing needs attention. No order was sent.",
+           "draft_ready": "Sandbox draft prepared. Nothing was sent to Printful.",
            "held": "Sandbox order placed on hold.",
            "approved": "Sandbox approval recorded. Production remains disabled.",
            "shipped": "Sandbox shipment simulated. No shipment or email was created."}
@@ -73,7 +78,7 @@ def verified_state(session, secret):
     if state not in STATES:
         return "unverified"
     # A previously saved stage cannot be reconstructed from a mere draft flag.
-    if state in {"draft_ready", "approved", "shipped"} and not re.fullmatch(
+    if state in {"draft_ready", "approved", "shipped", "auto_ready"} and not re.fullmatch(
             r"[a-f0-9]{64}", str(meta.get("sc_review_hash", ""))):
         return "unverified"
     return state
@@ -147,10 +152,62 @@ class OwnerReview:
         return hmac.new(self.checkout.stripe.webhook.encode(), ("review:v1:" + body).encode(),
                         hashlib.sha256).hexdigest()
 
+    def write_review(self, session, fields, target):
+        sid = session["id"]
+        key = "sc-owner-" + digest(sid + json.dumps(fields, sort_keys=True))
+        updated = self.checkout.stripe.call("POST", "/v1/checkout/sessions/" + sid, {"metadata": fields}, key)
+        if (updated.get("id") != sid or verified_state(updated, self.checkout.stripe.webhook) != target
+                or any((updated.get("metadata") or {}).get(k) != v for k, v in fields.items())):
+            raise CheckoutError(409, "Review update could not be verified. Refresh before retrying.")
+        return target
+
+    def auto_process(self, sid, user=None):
+        """Paid sandbox webhook or explicitly authenticated recovery action.
+
+        Never submits a Printful order or pretends a real shipment occurred.
+        Re-read Stripe under the same lock used for manual actions. A duplicate
+        event does not overwrite an owner hold, a completed order or an error
+        requiring review. Only transient provider errors retry via Stripe.
+        """
+        with self.lock:
+            session = self.checkout.verified(sid)
+            state = verified_state(session, self.checkout.stripe.webhook)
+            meta = session.get("metadata") or {}
+            if state == "auto_ready":
+                return state
+            if user is None:
+                if state != "queued" and not (state == "auto_error" and meta.get("sc_review_auto_error") == "provider"):
+                    return state
+            elif state not in ACTIONS["auto"][0]:
+                raise CheckoutError(409, "This order is not eligible for sandbox processing.")
+            stamp = str(int(self.clock()))
+            fields = {"sc_review_auto_by": user or "automatic",
+                      "sc_review_auto_at": stamp}
+            try:
+                fingerprint = self.plan_hash(session)
+                if state in {"draft_ready", "approved"} and not hmac.compare_digest(
+                        meta.get("sc_review_hash", ""), fingerprint):
+                    raise CheckoutError(409, "Draft details changed.")
+            except CheckoutError as exc:
+                reason = "provider" if exc.code >= 500 else "mapping"
+                # No raw provider messages or private order data in Stripe.
+                fields.update(sc_review_state="auto_error", sc_review_auto_error=reason)
+                if state != "auto_error" or meta.get("sc_review_auto_error") != reason:
+                    self.write_review(session, fields, "auto_error")
+                if user is None and reason == "provider":
+                    # A non-2xx response invites Stripe to retry the signed event.
+                    raise CheckoutError(502, "Sandbox processing will be retried.") from None
+                return "auto_error"
+            fields.update(sc_review_state="auto_ready", sc_review_hash=fingerprint,
+                          sc_review_auto_error="resolved")
+            return self.write_review(session, fields, "auto_ready")
+
     def action(self, user, sid, action, csrf):
         if (not valid_token(SESSION, sid) or action not in ACTIONS or not isinstance(csrf, str)
                 or not hmac.compare_digest(csrf, self.csrf(user, sid, action))):
             raise CheckoutError(403, "Invalid owner review request.")
+        if action == "auto":
+            return self.auto_process(sid, user)
         allowed, target, _ = ACTIONS[action]
         # The deployed sandbox intentionally has one worker. All owner actions
         # are serialized here, and their states persist in Stripe across restarts.
@@ -172,12 +229,7 @@ class OwnerReview:
                 elif not hmac.compare_digest(meta.get("sc_review_hash", ""), fingerprint):
                     raise CheckoutError(409, "Draft details changed. Do not approve or ship this order.")
             # Metadata-only update. This cannot submit an order or charge.
-            key = "sc-owner-" + digest(sid + json.dumps(fields, sort_keys=True))
-            updated = self.checkout.stripe.call("POST", "/v1/checkout/sessions/" + sid, {"metadata": fields}, key)
-            if (updated.get("id") != sid or verified_state(updated, self.checkout.stripe.webhook) != target
-                    or any((updated.get("metadata") or {}).get(k) != v for k, v in fields.items())):
-                raise CheckoutError(409, "Review update could not be verified. Refresh before retrying.")
-            return target
+            return self.write_review(session, fields, target)
 
     def card(self, user, session):
         state = verified_state(session, self.checkout.stripe.webhook)
@@ -202,26 +254,44 @@ class OwnerReview:
             items.append(f'<li>{esc(label)}</li>')
             summaries.append(label)
         totals = session["total_details"]
-        detail = ("This order contains a personalized jacket. The entire order is blocked until full-resolution "
-                  "production panels are reviewed; no preview artwork may be sent for printing." if state == "blocked" else
-                  "The saved template and synchronized product mappings are rechecked before each simulated draft action. Artwork is not approved for production.")
+        meta = session["metadata"]
+        if state == "blocked":
+            detail = ("This order contains a personalized jacket. The entire order is blocked until full-resolution "
+                      "production panels are reviewed; no preview artwork may be sent for printing.")
+        elif state == "auto_ready":
+            detail = ("Payment, shipping and product mapping checks passed. A fulfillment request was prepared "
+                      "automatically in sandbox; no order was sent and no shipment has occurred.")
+        elif state == "auto_error":
+            detail = ("The product mapping or provider response needs attention. Check the saved Printful product "
+                      "or template, then retry. No order was sent.")
+        elif state == "shipped":
+            detail = "Previously completed manual shipment simulation. No order or shipment was sent."
+        else:
+            detail = ("Standard paid orders normally process automatically. This earlier or held order can be "
+                      "processed in one step after its product mappings are rechecked.")
         actions = []
-        for action, (allowed, _, label) in ACTIONS.items():
+        # Keep old manual actions valid for already-open pages, but only expose
+        # the single recovery action (and hold) in the new dashboard.
+        for action in ("auto", "hold"):
+            allowed, _, label = ACTIONS[action]
             if state in allowed:
+                if action == "auto" and state == "auto_error":
+                    label = "Retry sandbox processing"
                 actions.append(f'<form method="post" action="{PATH}"><input type="hidden" name="sid" value="{esc(sid)}"><input type="hidden" name="action" value="{esc(action)}"><input type="hidden" name="csrf" value="{esc(self.csrf(user, sid, action))}"><button class="{"secondary" if action == "hold" else "primary"}">{esc(label)}</button></form>')
         history = []
         meta = session["metadata"]
         for action, (_, _, label) in ACTIONS.items():
             who, when = meta.get("sc_review_" + action + "_by"), meta.get("sc_review_" + action + "_at")
-            if who in USERS and isinstance(when, str) and when.isdecimal() and int(when) <= 4102444800:
+            if (who in USERS or (action == "auto" and who == "automatic")) and isinstance(when, str) and when.isdecimal() and int(when) <= 4102444800:
                 stamp = datetime.fromtimestamp(int(when), timezone.utc).strftime("%b %d · %H:%M UTC")
-                history.append(f'<li>{esc(label)} — {esc(who.capitalize())}, {esc(stamp)}</li>')
+                history.append(f'<li>{esc("Automatic sandbox processing" if action == "auto" else label)} — {esc(who.capitalize())}, {esc(stamp)}</li>')
         history_html = "<h3>Review activity</h3><ul>" + "".join(history) + "</ul>" if history else ""
         email = ("Subject: Steel Crown order received\n\n"
                  + "\n".join(summaries) + "\nMerchandise: " + money(session["amount_subtotal"])
                  + "\nShipping: " + money(totals["amount_shipping"])
                  + "\nTotal: " + money(session["amount_total"])
-                 + "\n\nYour order is awaiting organizer review. We'll send tracking when it ships."
+                 + ("\n\nYour order is ready for fulfillment." if state == "auto_ready" else "\n\nYour order is awaiting review.")
+                 + " We'll send tracking when it ships."
                  + "\n\nSANDBOX PREVIEW — no email sent.")
         tracking = ("<details><summary>Shipping notification preview</summary><pre>"
                     + esc("Subject: Steel Crown order shipped\n\nReference: " + reference
@@ -238,7 +308,12 @@ class OwnerReview:
     def page(self, user, after=None, notice=None):
         sessions, has_more = self.checkout.stripe.review_page(after)
         relevant = [s for s in sessions if (s.get("metadata") or {}).get("sc_mode") == MARKER and is_form(s)]
-        cards = "".join(self.card(user, session) for session in relevant)
+        attention, processed = [], []
+        for session in relevant:
+            state = verified_state(session, self.checkout.stripe.webhook)
+            (processed if state in {"auto_ready", "shipped"} else attention).append(self.card(user, session))
+        cards = (('<h2>Needs attention</h2>' + "".join(attention)) if attention else "")
+        cards += (('<h2>Processed</h2>' + "".join(processed)) if processed else "")
         if not cards:
             cards = '<article><h2>No shipping-aware sandbox orders on this page</h2><p>Paid orders will appear after checkout and webhook verification.</p></article>'
         pagination = '<nav><a href="' + PATH + '">Newest orders</a>'
@@ -247,7 +322,7 @@ class OwnerReview:
         pagination += '</nav>'
         msg = '<p role="status" class="notice">' + esc(NOTICES[notice]) + '</p>' if notice in NOTICES else ""
         return document("Order review", f'<header class="top"><div><p class="brand">STEEL CROWN</p><h1>Order review</h1></div><p>Signed in as {esc(user.capitalize())}</p></header>'
-                        '<p class="banner"><strong>Sandbox only.</strong> All draft, approval and shipment actions are simulations. No Printful orders, payments or customer emails are sent.</p>'
+                        '<p class="banner"><strong>Sandbox only.</strong> Standard orders are processed automatically after verified test payment. Only exceptions need attention. No Printful orders, shipments or customer emails are sent.</p>'
                         '<p>Verified Stripe shipping checkouts · newest first</p>' + msg + cards + pagination)
 
     def handle(self, environ, start_response):
@@ -309,7 +384,7 @@ p{{line-height:1.5}} .brand{{font-size:.75rem;font-weight:800;letter-spacing:.15
 .banner{{padding:15px 18px;border-left:4px solid #862d3c;background:#f3e1e2;border-radius:4px}}
 article{{background:#fff;border:1px solid #dcd6d2;border-radius:12px;padding:24px;margin:16px 0;box-shadow:0 2px 4px #00000009}}
 article header p{{color:#68605d;margin:4px 0;font-size:.8rem}} .status{{font-size:.8rem;font-weight:700;padding:5px 10px;border-radius:6px;background:#eee8e2;color:#504536}}
-.status.blocked,.status.unverified{{background:#fbe6e2;color:#8b312a}} .status.approved,.status.shipped{{background:#ddede5;color:#245b3e}}
+.status.blocked,.status.unverified,.status.auto_error{{background:#fbe6e2;color:#8b312a}} .status.approved,.status.shipped,.status.auto_ready{{background:#ddede5;color:#245b3e}}
 .items{{padding-left:20px;line-height:1.6}} .totals{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid #dcd6d2;border-bottom:1px solid #dcd6d2;padding:12px 0;gap:8px}}
 .totals span{{display:block;color:#68605d;font-size:.8rem}} .totals strong{{font-variant-numeric:tabular-nums;font-size:1.1rem}}
 .actions{{display:flex;flex-wrap:wrap;gap:10px;margin:16px 0}} button{{font:inherit;font-weight:650;border-radius:6px;padding:10px 14px;cursor:pointer}}
