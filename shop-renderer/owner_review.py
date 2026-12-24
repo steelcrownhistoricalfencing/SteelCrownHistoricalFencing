@@ -16,14 +16,18 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
+from email import policy
+from email.parser import BytesParser
 from urllib.parse import parse_qs, urlencode
 
 from checkout import CheckoutError, MARKER, SESSION, digest, valid_token
 from fulfillment import draft_review
 from cost_review import estimate, read_cost
 from shipping_checkout import is_form, lines_from, verify_form
+from artwork_store import LIMIT as ARTWORK_LIMIT
 
 PATH = "/owner/orders"
+ARTWORK_PATH = "/owner/artwork"
 ORIGIN = "https://steel-crown-printful-preview.onrender.com"
 USERS = {"chris": "SHOP_OWNER_CHRIS_PASSWORD", "jennifer": "SHOP_OWNER_JENNIFER_PASSWORD"}
 # Sandbox only; require stronger authentication before accepting live orders.
@@ -340,7 +344,51 @@ class OwnerReview:
         msg = '<p role="status" class="notice">' + esc(NOTICES[notice]) + '</p>' if notice in NOTICES else ""
         return document("Order review", f'<header class="top"><div><p class="brand">STEEL CROWN</p><h1>Order review</h1></div><p>Signed in as {esc(user.capitalize())}</p></header>'
                         '<p class="banner"><strong>Sandbox only.</strong> Standard orders are processed automatically after verified test payment. Only exceptions need attention. No Printful orders, shipments or customer emails are sent.</p>'
-                        '<p>Verified Stripe shipping checkouts · newest first</p>' + msg + cards + pagination)
+                        f'<nav><a href="{ARTWORK_PATH}">Jacket artwork</a></nav><p>Verified Stripe shipping checkouts · newest first</p>' + msg + cards + pagination)
+
+    def artwork_page(self, user):
+        verified = self.renderer.artwork_store.read() is not None
+        status = "Original artwork verified and available for sandbox rendering." if verified else "Original artwork not currently stored."
+        return document("Jacket artwork",
+            f'<header class="top"><div><p class="brand">STEEL CROWN</p><h1>Jacket artwork</h1></div><p>Signed in as {esc(user.capitalize())}</p></header>'
+            '<p class="banner"><strong>Sandbox only.</strong> This installs the exact reviewed back logo for Printful mockups. It does not approve production or send any orders.</p>'
+            f'<article><h2>{esc(status)}</h2><p>Upload the original 3000 × 3000 PNG, Steel_Crown_Logo_150DPI.png. Only the pre-reviewed file fingerprint is accepted. Free hosting may clear the stored artwork after a deploy, restart or inactivity.</p>'
+            f'<form method="post" action="{ARTWORK_PATH}" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{esc(self.csrf(user,"artwork","upload"))}"><p><label for="original">Original back artwork</label></p><input id="original" type="file" name="artwork" accept="image/png,.png" required><p><button class="primary">Verify and store artwork</button></p></form></article>'
+            f'<nav><a href="{PATH}">Return to orders</a></nav>')
+
+    def upload_artwork(self, user, environ):
+        if environ.get("HTTP_ORIGIN") != ORIGIN:
+            raise CheckoutError(403, "Invalid request origin.")
+        length = int(environ.get("CONTENT_LENGTH") or 0)
+        media = environ.get("CONTENT_TYPE", "")
+        if (not 0 < length <= ARTWORK_LIMIT + 8192 or len(media) > 200
+                or "\r" in media or "\n" in media
+                or not media.startswith("multipart/form-data;")):
+            raise CheckoutError(400, "Invalid artwork upload.")
+        raw = environ["wsgi.input"].read(length)
+        if len(raw) != length:
+            raise CheckoutError(400, "Incomplete artwork upload.")
+        # Browser-generated multipart form, bounded before parsing. No user
+        # filename is ever used for storage or displayed in logs/UI.
+        form = BytesParser(policy=policy.default).parsebytes(
+            b"Content-Type: " + media.encode("ascii") + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
+        if not form.is_multipart() or form.defects:
+            raise CheckoutError(400, "Invalid artwork upload.")
+        fields = {}
+        for part in form.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if (part.is_multipart() or part.defects or part.get_content_disposition() != "form-data"
+                    or name not in {"csrf", "artwork"} or name in fields
+                    or part.get("Content-Transfer-Encoding") is not None):
+                raise CheckoutError(400, "Invalid artwork upload.")
+            fields[name] = part.get_payload(decode=True)
+        if set(fields) != {"csrf","artwork"} or not isinstance(fields["csrf"],bytes) or not hmac.compare_digest(
+                fields["csrf"], self.csrf(user,"artwork","upload").encode()):
+            raise CheckoutError(403, "Invalid artwork upload token.")
+        try:
+            self.renderer.artwork_store.save(fields["artwork"])
+        except OSError:
+            raise CheckoutError(503, "Private artwork storage is unavailable.") from None
 
     def handle(self, environ, start_response):
         headers = [("Cache-Control", "no-store, private"), ("X-Content-Type-Options", "nosniff"),
@@ -357,6 +405,13 @@ class OwnerReview:
         try:
             user = self.authenticate(environ.get("HTTP_AUTHORIZATION"))
             method = environ.get("REQUEST_METHOD")
+            if environ.get("PATH_INFO") == ARTWORK_PATH:
+                if method == "GET":
+                    return respond(200, self.artwork_page(user))
+                if method != "POST":
+                    raise CheckoutError(404, "Not found.")
+                self.upload_artwork(user, environ)
+                return respond(303, self.artwork_page(user), [("Location",ARTWORK_PATH)])
             if method == "GET":
                 raw_query = environ.get("QUERY_STRING", "")
                 if len(raw_query) > 2048:

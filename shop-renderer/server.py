@@ -19,7 +19,8 @@ from PIL import Image, ImageDraw, ImageFont
 from checkout import Checkout, CheckoutError
 from shipping import ShippingQuotes
 from shipping_checkout import update_quote
-from owner_review import OwnerReview, PATH as OWNER_PATH
+from owner_review import OwnerReview, PATH as OWNER_PATH, ARTWORK_PATH
+from artwork_store import ArtworkStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 
 LOG = logging.getLogger("gunicorn.error")
@@ -249,10 +250,11 @@ def mockup_images(result, variant):
     return images[:12]
 
 class Renderer:
-    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, composer=personalize_back, candidate_composer=build_back_candidate):
+    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, composer=personalize_back, candidate_composer=build_back_candidate, artwork_store=None):
         self.remote, self.clock = remote, clock
         self.downloader, self.composer = downloader, composer
         self.candidate_composer = candidate_composer
+        self.artwork_store = artwork_store or ArtworkStore()
         self.source_lock = threading.Lock()
         self.source_cache = None
         self.lock = threading.RLock()
@@ -329,8 +331,6 @@ class Renderer:
     def original_back_candidate(self, job):
         """Optional original-file proof for a mockup, never for fulfillment."""
         file_id = os.environ.get("PRINTFUL_BACK_SOURCE_FILE_ID", "")
-        if not re.fullmatch(r"[1-9][0-9]{0,14}", file_id):
-            return None
         if not self.source_lock.acquire(blocking=False):
             return None
         try:
@@ -343,20 +343,45 @@ class Renderer:
             if (spec["width"], spec["height"]) != CANVAS_SIZE or spec.get("dpi") != DPI:
                 raise ApiError(409, "Original-art proof specification changed.")
             now = self.clock()
+            data = self.artwork_store.read()
             cached = self.source_cache
-            if cached and cached[0] == file_id and now-cached[1] < SEED_TTL:
+            if data is not None:
+                LOG.info("Verified private artwork source available")
+            elif not re.fullmatch(r"[1-9][0-9]{0,14}", file_id):
+                return None
+            elif cached and cached[0] == file_id and now-cached[1] < SEED_TTL:
                 data = cached[2]
             else:
                 self.source_cache = None
                 info = self.remote("GET", "/files/"+file_id)
-                if (str(info.get("id")) != file_id or
-                        (info.get("width"), info.get("height")) != SOURCE_SIZE or
-                        info.get("mime_type") != "image/png" or
-                        info.get("status") != "ok" or info.get("is_temporary") or
-                        not panel_url(info.get("url"))):
+                checks = {
+                    "id": str(info.get("id")) == file_id,
+                    "dimensions": (info.get("width"), info.get("height")) == SOURCE_SIZE,
+                    "mime": info.get("mime_type") == "image/png",
+                    "status": info.get("status") == "ok",
+                    "temporary": not info.get("is_temporary"),
+                }
+                if not all(checks.values()):
+                    LOG.info("Original artwork metadata check failed: %s",
+                             ",".join(k for k,v in checks.items() if not v))
                     raise ApiError(409, "Original source metadata is not verified.")
-                data = self.downloader(info["url"])
-                if not isinstance(data, bytes) or len(data)>PANEL_LIMIT or hashlib.sha256(data).hexdigest()!=SOURCE_SHA256:
+                # Printful may expose only a preview URL for a native upload.
+                # Try only authenticated, allowlisted URLs; whatever the label,
+                # exact pinned bytes are mandatory. Never enlarge a thumbnail.
+                data = None
+                candidates = list(dict.fromkeys(u for u in (info.get("url"),info.get("preview_url")) if panel_url(u)))
+                if not candidates:
+                    LOG.info("Original artwork metadata has no approved download URL")
+                for url in candidates:
+                    try:
+                        attempt = self.downloader(url)
+                    except ApiError:
+                        continue
+                    if isinstance(attempt,bytes) and 0<len(attempt)<=PANEL_LIMIT and hashlib.sha256(attempt).hexdigest()==SOURCE_SHA256:
+                        data = attempt
+                        break
+                if data is None:
+                    LOG.info("Original artwork download did not match the pinned source")
                     raise ApiError(409, "Original source digest is not verified.")
                 self.source_cache = (file_id, now, data)
             candidate = self.candidate_composer(data, job["design"][1])
@@ -570,7 +595,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None)
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
         path = environ.get("PATH_INFO","")
-        if path == OWNER_PATH:
+        if path in {OWNER_PATH, ARTWORK_PATH}:
             return owner.handle(environ, start_response)
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options","nosniff"),
                    ("Referrer-Policy","no-referrer")]
