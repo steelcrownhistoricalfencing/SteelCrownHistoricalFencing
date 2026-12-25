@@ -73,17 +73,18 @@ def printful(method, path, body=None):
         raise ApiError(403, "Printful order writes are disabled in sandbox.")
     if path.startswith("/files") and (method != "GET" or not re.fullmatch(r"/files/[1-9][0-9]{0,14}", path)):
         raise ApiError(403, "Only original artwork reads are enabled in sandbox.")
-    token = os.environ.get("PRINTFUL_TOKEN", "")
+    # A dedicated store-scoped credential can grant the order-estimation
+    # permission without broadening the original preview credential. It is
+    # used exclusively for the exact read-only cost-estimation request.
+    estimate = (method, path) == ("POST", "/orders/estimate-costs")
+    token = (os.environ.get("PRINTFUL_ESTIMATE_TOKEN", "") if estimate else "") or os.environ.get("PRINTFUL_TOKEN", "")
     store = os.environ.get("PRINTFUL_STORE_ID", "")
     if not token or not store.isdigit():
         raise ApiError(503, "Printful rendering is not connected yet.")
-    headers = {"Authorization": "Bearer " + token,
-               "Content-Type": "application/json", "Accept": "application/json"}
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
     # Account-level templates are not scoped to an individual store.
-    if path.startswith("/products/"):
-        # The catalog is public and does not need credentials or a store.
-        headers.pop("Authorization")
-    elif not path.startswith("/product-templates/"):
+    # The public catalog needs neither credentials nor a store header.
+    if not path.startswith(("/products/", "/product-templates/")):
         headers["X-PF-Store-Id"] = store
     operation = "/".join(path.split("?", 1)[0].split("/")[:3])
     # Log only fixed endpoint categories and codes, never response bodies,
@@ -97,6 +98,9 @@ def printful(method, path, body=None):
     req = Request("https://api.printful.com" + path,
                   data=json.dumps(body).encode() if body is not None else None,
                   headers=headers, method=method)
+    if not path.startswith("/products/"):
+        # Never forward the credential to a redirect target.
+        req.add_unredirected_header("Authorization", "Bearer " + token)
     try:
         with urlopen(req, timeout=25) as res:
             payload = json.loads(res.read(4 * 1024 * 1024))

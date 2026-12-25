@@ -133,6 +133,33 @@ class RendererTest(unittest.TestCase):
             with self.assertRaises(ApiError) as ctx:
                 printful(method,path)
             self.assertEqual(ctx.exception.code,403)
+    def test_order_estimate_credential_is_isolated(self):
+        env = {"PRINTFUL_TOKEN":"fictional_preview_token",
+               "PRINTFUL_ESTIMATE_TOKEN":"fictional_estimate_token",
+               "PRINTFUL_STORE_ID":"12345"}
+        with patch.dict(os.environ,env,clear=True), patch("server.urlopen") as network:
+            network.return_value.__enter__.return_value.read.return_value = b'{"code":200,"result":{}}'
+            for method,path,token in (
+                ("POST","/orders/estimate-costs","fictional_estimate_token"),
+                ("GET","/store/products/@abc","fictional_preview_token"),
+                ("GET","/product-templates/123","fictional_preview_token"),
+                ("POST","/shipping/rates","fictional_preview_token"),
+            ):
+                printful(method,path,{})
+                request=network.call_args[0][0]
+                self.assertEqual(request.get_header("Authorization"),"Bearer "+token)
+                self.assertNotIn("Authorization",request.headers)
+            printful("GET","/products/390")
+            self.assertIsNone(network.call_args[0][0].get_header("Authorization"))
+            network.reset_mock()
+            for method,path in (("POST","/orders?confirm=false"),("POST","/orders/123/confirm"),
+                                ("GET","/orders/estimate-costs"),("POST","/orders/estimate-costs?x=1")):
+                with self.assertRaises(ApiError):
+                    printful(method,path,{})
+            network.assert_not_called()
+            os.environ.pop("PRINTFUL_ESTIMATE_TOKEN")
+            printful("POST","/orders/estimate-costs",{})
+            self.assertEqual(network.call_args[0][0].get_header("Authorization"),"Bearer fictional_preview_token")
     def test_name_compositor_only_changes_blank_upper_back(self):
         im=Image.new("RGBA",(1722,2000),(0,0,0,255))
         ImageDraw.Draw(im).rectangle((446,614,1274,1472),fill=(182,182,182,255))

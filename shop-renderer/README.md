@@ -230,3 +230,15 @@ for the read-only order cost estimate. Keep that as unavailable, not a
 positive margin; ensure verified cost and shipping before any eventual
 production confirmation. A token with broader order authority must be a
 separately authorized, store-scoped credential, stored securely.
+
+To enable **cost estimates only**, add a dedicated store-scoped
+`PRINTFUL_ESTIMATE_TOKEN` secret on the existing Render sandbox service,
+with Printful's order permission for the Steel Crown Store. Preserve the
+existing `PRINTFUL_TOKEN` for rendering, product reads and shipping. This
+optional credential is used only for the exact
+`POST /orders/estimate-costs` request; it cannot be used to create, update,
+or confirm an order. If absent, the original token is used as before.
+An authenticated owner can select **Refresh cost estimate** on an already
+processed sandbox order to verify the cost without repeating checkout or
+creating another simulated receipt. Changed product mappings, unverified
+payments and missing local receipts block this action.
