@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlencode
 
 from checkout import CheckoutError, MARKER, SESSION, digest, valid_token
 from fulfillment import draft_review
-from cost_review import estimate, read_cost
+from cost_review import estimate, read_cost, needs_attention
 from shipping_checkout import is_form, lines_from, verify_form
 from artwork_store import LIMIT as ARTWORK_LIMIT
 from draft_ledger import LedgerError, LookupUnavailable
@@ -71,6 +71,10 @@ def esc(value):
 
 def money(cents):
     return f"${cents // 100:,}.{cents % 100:02d}" if type(cents) is int and cents >= 0 else "—"
+
+
+def signed_money(cents):
+    return money(cents) if cents >= 0 else "-" + money(-cents)
 
 
 def verified_state(session, secret):
@@ -320,7 +324,10 @@ class OwnerReview:
         date = datetime.fromtimestamp(created, timezone.utc).strftime("%b %d, %Y · %H:%M UTC") if (
             type(created) is int and 0 <= created <= 4102444800) else "Date unavailable"
         badge_state = "auto_error" if durable == "missing" else state
-        badge = f'<span class="status {esc(badge_state)}">{esc(LABELS[badge_state])}</span>'
+        badge_label = LABELS[badge_state]
+        if state == "auto_ready" and durable != "missing" and needs_attention(read_cost(session, self.checkout.stripe.webhook)):
+            badge_state, badge_label = "auto_error", "Sandbox processed · cost review required"
+        badge = f'<span class="status {esc(badge_state)}">{esc(badge_label)}</span>'
         if state == "unverified":
             return f'<article><header><div><h2>{esc(reference)}</h2><p>{esc(date)}</p></div>{badge}</header><p>Payment, shipping, or webhook verification is incomplete. Inspect this session in the Stripe sandbox. No review actions are available.</p></article>'
         items, summaries = [], []
@@ -339,11 +346,21 @@ class OwnerReview:
         if state == "auto_ready":
             cost = read_cost(session, self.checkout.stripe.webhook)
             if cost["state"] in {"positive", "shipping_mismatch", "no_margin"}:
-                remaining = cost["remaining"]
-                remaining_text = money(remaining) if remaining >= 0 else "-" + money(-remaining)
-                warning = {"positive": "", "shipping_mismatch": "Shipping estimate differs from the customer quote; reconcile before launch.",
-                           "no_margin": "Estimated Printful cost leaves no positive contribution; review pricing before launch."}[cost["state"]]
-                cost_html = (f'<div class="cost-review"><h3>Estimated fulfillment costs</h3><p>Printful total: <strong>{money(cost["total"])}</strong> · Shipping included: {money(cost["shipping"])}<br>Remaining before Stripe fees and overhead: <strong>{remaining_text}</strong></p><p>Estimate only. Final charges may differ. {esc(warning)}</p></div>')
+                warnings = []
+                if cost["shipping_difference"]:
+                    warnings.append("Shipping estimate differs from the customer quote; reconcile before launch.")
+                if cost["after_card_fee"] <= 0:
+                    warnings.append("No positive estimated contribution after card fees; review pricing before launch.")
+                components = [f'Shipping: {money(cost["shipping"])}']
+                for field, label in (("subtotal", "Product subtotal"), ("digitization", "Digitization"), ("tax", "Printful tax")):
+                    if field in cost["breakdown"]:
+                        components.append(f'{label}: {money(cost["breakdown"][field])}')
+                cost_html = (f'<div class="cost-review"><h3>Estimated fulfillment costs</h3>'
+                    f'<p>Printful total: <strong>{money(cost["total"])}</strong><br>{esc(" · ".join(components))}'
+                    f'<br>Remaining before Stripe fees and overhead: <strong>{signed_money(cost["remaining"])}</strong>'
+                    f'<br>Estimated domestic card fee: {money(cost["card_fee_estimate"])}'
+                    f'<br>Estimated contribution after card fee: <strong>{signed_money(cost["after_card_fee"])}</strong></p>'
+                    f'<p>Illustrative 2.9% + $0.30 card fee; excludes other fees and overhead. Estimate only, not actual profit. {esc(" ".join(warnings))}</p></div>')
             else:
                 cost_html = '<p class="cost-review">Printful fulfillment cost has not been verified. Review costs before live fulfillment.</p>'
         if state == "blocked":
@@ -412,7 +429,8 @@ class OwnerReview:
         for session in relevant:
             state = verified_state(session, self.checkout.stripe.webhook)
             durable = self.durable_status(session,state)
-            (processed if state in {"auto_ready", "shipped"} and durable != "missing" else attention).append(self.card(user, session, durable))
+            cost_exception = state == "auto_ready" and needs_attention(read_cost(session, self.checkout.stripe.webhook))
+            (processed if state in {"auto_ready", "shipped"} and durable != "missing" and not cost_exception else attention).append(self.card(user, session, durable))
         cards = (('<h2>Needs attention</h2>' + "".join(attention)) if attention else "")
         cards += (('<h2>Processed</h2>' + "".join(processed)) if processed else "")
         if not cards:
