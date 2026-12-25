@@ -26,7 +26,7 @@ hide:
         <img src="../assets/shop/dad-hat-black-left-front.webp" alt="Black Steel Crown dad hat with embroidered crown" width="1600" height="1600" loading="lazy">
         <img class="sc-card-alternate" src="../assets/shop/dad-hat-dark-grey-left-front.webp" alt="" width="1600" height="1600" loading="lazy">
       </a>
-      <div class="sc-card-info"><div><h3><a href="dad-hat/">Dad Hat</a></h3><p>Black / Dark Grey · Adjustable</p><p class="sc-card-price">$19.50</p></div><a class="sc-card-link" href="dad-hat/" aria-label="View Dad Hat details">View details <span aria-hidden="true">↗</span></a></div>
+      <div class="sc-card-info"><div><h3><a href="dad-hat/">Dad Hat</a></h3><p>Black / Dark Grey · Adjustable</p><p class="sc-card-price">$27.00</p></div><a class="sc-card-link" href="dad-hat/" aria-label="View Dad Hat details">View details <span aria-hidden="true">↗</span></a></div>
     </article>
   </div>
 </div>

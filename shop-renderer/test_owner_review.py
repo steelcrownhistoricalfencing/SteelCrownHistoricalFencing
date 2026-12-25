@@ -29,7 +29,7 @@ SHIPPING = 469
 
 def paid_session(sid=SID, items=None):
     items = items or [HAT]
-    amount = cart_quote(items)["total"]
+    amount = cart_quote(items, "v1")["total"]
     meta = {"sc_mode":MARKER, "sc_shipping_mode":FORM_MARKER, "sc_total":str(amount),
             "sc_shipping_cents":str(SHIPPING), "sc_shipping_method":"STANDARD",
             "sc_shipping_hash":address_hash(KEY,sid,ADDRESS), "sc_test_recorded":"1",
