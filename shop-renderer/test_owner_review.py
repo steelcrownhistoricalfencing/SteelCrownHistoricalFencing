@@ -342,6 +342,45 @@ class OwnerReviewTests(unittest.TestCase):
         self.assertIn("cost has not been verified",body)
         self.assertNotIn("$0.01",body)
 
+    def test_refresh_cost_on_existing_sandbox_draft_without_reprocessing(self):
+        self.renderer.costs={"currency":"USD","shipping":"4.69","total":"NaN"}
+        self.checkout.webhook(*signed_review_event())
+        meta=self.stripe.sessions[SID]["metadata"]
+        self.assertEqual(meta["sc_cost_state"],"unavailable")
+        fingerprint=meta["sc_review_hash"]
+        # Refresh is visible only on a processed standard order.
+        _,_,body=self.call(credentials=auth())
+        self.assertEqual(body.count("Refresh cost estimate"),1)
+        self.renderer.costs={"currency":"USD","shipping":"4.69","total":"16.69"}
+        self.renderer.calls.clear()
+        with patch.object(self.owner,"local_drafts",side_effect=AssertionError("Do not create another receipt")):
+            code,headers,_=self.submit("recheck_cost")
+        self.assertEqual(code,303)
+        self.assertIn("notice=cost_checked",headers["Location"])
+        self.assertEqual(meta["sc_cost_state"],"positive")
+        self.assertEqual(meta["sc_review_hash"],fingerprint)
+        self.assertEqual(verified_state(self.stripe.sessions[SID],KEY),"auto_ready")
+        self.assertEqual([c[:2] for c in self.renderer.calls],[
+            ("GET","/store/products/@6b2967b4a1dbf2"),("POST","/orders/estimate-costs")])
+        self.assertNotIn("sc_review_state",self.stripe.writes[-1])
+        self.assertEqual(self.submit("recheck_cost",sid=JID)[0],409)
+        # A change in the synced provider ID invalidates the reviewed draft.
+        self.renderer.variant=999
+        self.renderer.calls.clear()
+        self.assertEqual(self.submit("recheck_cost")[0],409)
+        self.assertEqual([c[:2] for c in self.renderer.calls],[("GET","/store/products/@6b2967b4a1dbf2")])
+        self.assertEqual(meta["sc_cost_state"],"positive")
+        self.assertEqual(self.submit("recheck_cost",fields={"csrf":"invalid"})[0],403)
+
+    def test_refresh_cost_rejects_missing_local_receipt(self):
+        self.checkout.webhook(*signed_review_event())
+        self.stripe.sessions[SID]["metadata"]["sc_review_ledger"]="simulated_v1"
+        self.renderer.calls.clear()
+        self.assertEqual(self.submit("recheck_cost")[0],409)
+        self.assertEqual(self.renderer.calls,[])
+        _,_,body=self.call(credentials=auth())
+        self.assertNotIn("Refresh cost estimate",body)
+
     def test_named_mixed_and_owner_hold_never_auto_process(self):
         self.checkout.webhook(*signed_review_event(JID))
         self.assertEqual(verified_state(self.stripe.sessions[JID],KEY),"blocked")
