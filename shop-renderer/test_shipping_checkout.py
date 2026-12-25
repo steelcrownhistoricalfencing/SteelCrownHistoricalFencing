@@ -75,6 +75,54 @@ class ShippingFormTests(unittest.TestCase):
         self.checkout.webhook(*self.event())
         self.assertEqual(self.stripe.session["metadata"]["sc_fulfillment"],"sandbox_review_only")
         self.assertEqual(sum(1 for c in self.stripe.calls if c[0]=="POST" and c[2].get("metadata",{}).get("sc_test_recorded")),1)
+    def test_full_checkout_reconciles_shipping_to_order_cost_with_exact_items(self):
+        self.shipping.cost_shipping = True
+        original = self.renderer.remote
+        calls = []
+        def remote(method,path,body=None):
+            calls.append((method,path,body))
+            if path == "/orders/estimate-costs":
+                return {"costs":{"currency":"USD","shipping":8.650000000000001,"total":65.50}}
+            result = original(method,path,body)
+            if path.startswith("/store/products/"):
+                for i,v in enumerate(result["sync_variants"]):
+                    v["id"] = 888+i
+            return result
+        self.renderer.remote = remote
+        self.renderer.review_template = lambda: (112524645,{"M":10879})
+        result = self.quote()
+        self.assertEqual(result["shipping_amount"],865)
+        self.assertEqual(result["total"],11665)
+        method,path,body = calls[-1]
+        self.assertEqual((method,path),("POST","/orders/estimate-costs"))
+        self.assertEqual(body["shipping"],"STANDARD")
+        self.assertEqual(body["items"],[{"product_template_id":112524645,"variant_id":10879,"quantity":1},
+                                       {"sync_variant_id":889,"quantity":2}])
+        self.assertEqual(set(body["recipient"]),{"country_code","state_code","zip","city","address1","address2","name"})
+        self.assertNotIn("email",body["recipient"])
+        self.paid()
+        self.assertTrue(verify_form(self.stripe.session,self.stripe.webhook,paid=True))
+        self.assertEqual(draft_review(self.stripe.session,self.stripe.webhook,self.renderer)["state"],
+                         "blocked_jacket_production_art")
+
+    def test_missing_cost_or_wrong_currency_blocks_reconciled_checkout(self):
+        self.shipping.cost_shipping = True
+        original = self.renderer.remote
+        self.renderer.review_template = lambda: (112524645,{"M":10879})
+        def remote(method,path,body=None):
+            if path == "/orders/estimate-costs":
+                return {"costs":{"currency":"EUR","shipping":4.69,"total":50}}
+            result=original(method,path,body)
+            if path.startswith("/store/products/"):
+                for i,v in enumerate(result["sync_variants"]):
+                    v["id"] = 888+i
+            return result
+        self.renderer.remote=remote
+        with self.assertRaisesRegex(CheckoutError,"verify the final shipping"):
+            self.quote()
+        self.assertNotIn("sc_shipping_hash",self.stripe.session["metadata"])
+        self.assertEqual(self.stripe.session["total_details"]["amount_shipping"],0)
+
     def test_placeholder_payment_never_records(self):
         self.paid()
         self.assertFalse(verify_form(self.stripe.session,self.stripe.webhook,paid=True))

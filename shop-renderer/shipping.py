@@ -1,11 +1,13 @@
 """Read-only Printful shipping estimates. No order or payment mutations."""
 import re
+import os
 import unicodedata
 import threading
 import time
 from collections import deque
 from decimal import Decimal
 from checkout import CheckoutError, cart_quote, COLORS
+from cost_review import cents
 
 HAT_EXTERNAL_ID = "6b2967b4a1dbf2"
 # Verified in the Steel Crown Store published product's variant list.
@@ -58,9 +60,51 @@ def positive_id(value):
     return type(value) is int and value > 0
 
 
+def printful_order_items(lines, renderer):
+    """Map reviewed products to exact Printful order/estimate variant references.
+
+    The name is not sent. For a named jacket this helper is suitable only for
+    an estimated quote based on the saved blank template. The paid draft
+    validator independently blocks personalized orders.
+    """
+    hats = [line for line in lines if line["product"] == "dad-hat"]
+    jackets = [line for line in lines if line["product"] == "team-jacket"]
+    ids = {}
+    if hats:
+        synced = renderer.remote("GET", "/store/products/@" + HAT_EXTERNAL_ID)
+        if synced.get("sync_product", {}).get("external_id") != HAT_EXTERNAL_ID:
+            raise CheckoutError(409, "Hat synchronization needs review.")
+        for variant in synced.get("sync_variants", []):
+            color = HAT_VARIANTS.get(variant.get("external_id"))
+            if (color and variant.get("synced") is True and not variant.get("is_ignored")
+                    and positive_id(variant.get("id")) and positive_id(variant.get("variant_id"))):
+                if color in ids:
+                    raise CheckoutError(409, "Duplicate synchronized hat variant.")
+                ids[color] = variant["id"]
+        if any(line["color"] not in ids for line in hats):
+            raise CheckoutError(409, "Selected hat is not synchronized for review.")
+    template_id, variants = None, {}
+    if jackets:
+        # For estimates only, the blank saved template also supplies the
+        # shipping geometry for personalized items. It is never a print file
+        # substitute: draft_review blocks such paid orders.
+        template_id, variants = renderer.review_template()
+        if not positive_id(template_id) or any(not positive_id(variants.get(line["size"])) for line in jackets):
+            raise CheckoutError(409, "Selected jacket template or size needs review.")
+    items = []
+    for line in lines:
+        if line["product"] == "dad-hat":
+            items.append({"sync_variant_id":ids[line["color"]], "quantity":line["quantity"]})
+        else:
+            items.append({"product_template_id":template_id, "variant_id":variants[line["size"]],
+                          "quantity":line["quantity"]})
+    return items
+
+
 class ShippingQuotes:
-    def __init__(self, renderer, clock=time.monotonic):
+    def __init__(self, renderer, clock=time.monotonic, cost_shipping=None):
         self.renderer, self.clock = renderer, clock
+        self.cost_shipping = bool(os.environ.get("PRINTFUL_ESTIMATE_TOKEN")) if cost_shipping is None else cost_shipping
         self.lock, self.starts = threading.Lock(), deque()
         self.hat_cache, self.hat_time = {}, 0
 
@@ -112,7 +156,29 @@ class ShippingQuotes:
         """Use the complete address for the actual shipping charge."""
         quote = cart_quote(lines)
         recipient = full_destination(address)
-        return self.rates_for(quote, recipient)
+        rates = self.rates_for(quote, recipient)
+        if not self.cost_shipping:
+            return rates
+        # The cart rate is provisional. The order-cost endpoint applies the
+        # store's shipping configuration and exact synced/template mappings.
+        # Reconcile the chosen lowest quoted method against that endpoint at
+        # the full address. No guessed fallback after an upstream error.
+        rate = rates[0]
+        try:
+            items = printful_order_items(lines, self.renderer)
+            result = self.renderer.remote("POST", "/orders/estimate-costs", {
+                "recipient": {**recipient, "name": "Sandbox shipping estimate"},
+                "items": items, "shipping": rate["id"]})
+            costs = result["costs"]
+            if costs["currency"] != "USD":
+                raise ValueError("Unexpected currency")
+            amount = cents(costs["shipping"])
+            total = cents(costs["total"])
+            if total <= 0 or amount > total:
+                raise ValueError("Unexpected shipping")
+        except Exception:
+            raise CheckoutError(502, "Printful could not verify the final shipping cost. Please try again.") from None
+        return [{**rate, "amount": amount, "estimated_total": quote["total"] + amount}]
 
     def rates_for(self, quote, recipient):
         self.reserve()
