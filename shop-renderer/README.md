@@ -174,3 +174,41 @@ website repository. Do not treat a successful upload or rendered preview as a
 production approval. If local artwork is absent, an authenticated Printful file
 record may supply an allowlisted URL; only exact digest-matching bytes will be
 accepted, including when Printful labels the original URL as a preview.
+
+### Offline durable draft reconciliation prototype
+
+The live sandbox still uses its verified Stripe session metadata and **never
+writes orders to Printful**. A new, unconnected offline prototype
+`draft_ledger.py` provides a durable SQLite creation claim for a future
+single-service fulfillment worker. It stores only the deterministic external
+reference, HMAC of the verified order plan, state and verified provider order
+ID. It never stores the underlying recipient, artwork, API credentials, or
+payment credentials. Use a private, durable, backed-up directory and a
+restart-safe process; do not put it on the Free service's ephemeral
+filesystem. The unit tests exercise concurrent and repeated delivery, a crash
+before creation, an ambiguous timeout after creation, lookup unavailability,
+changed plans, and different references sharing a provider ID. The simulated
+workflow is not wired to the running service and does not call a real API.
+
+Future real transport: after independently verifying the paid order, approved
+product/artwork and fresh acceptable cost, query Printful
+`GET /orders/@{external_id}`. Only an explicit authoritative absence may
+permit an atomic, durable creation claim. Commit the claim before sending
+one unconfirmed `POST /orders?confirm=false&update_existing=false`; never
+blindly repeat a write after a timeout or crash. Then look the draft up by
+external ID and compare exact approved items, quantities, recipient and
+shipping selection rather than trusting its external ID alone. Keep ambiguous
+or mismatched orders in review. The prototype deliberately does not implement
+automatic confirmation, refunds, tracking, sending notifications or any live
+transport. Do not enable any of those without a durable production deployment,
+approved mappings and artwork, explicit permissions, tested payment and event
+reconciliation, and agreed limits/exception handling.
+
+Operational evidence from sandbox tests: full-resolution personalized
+back mockups rendered using the exact verified uploaded source; a standard
+hat checkout completed with the real Printful rate and automatically persisted
+the sandbox review status in Stripe. Printful returned HTTP 403 (scope)
+for the read-only order cost estimate. Keep that as unavailable, not a
+positive margin; ensure verified cost and shipping before any eventual
+production confirmation. A token with broader order authority must be a
+separately authorized, store-scoped credential, stored securely.
