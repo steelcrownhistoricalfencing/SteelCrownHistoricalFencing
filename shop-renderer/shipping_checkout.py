@@ -4,7 +4,7 @@ import hmac
 import json
 import re
 
-from checkout import CheckoutError, MARKER, cart_quote, digest, valid_token, ACCESS
+from checkout import CheckoutError, MARKER, cart_quote, digest, valid_token, ACCESS, session_price_version
 from shipping import full_destination, METHOD
 
 FORM_MARKER = "steel_crown_shipping_test_v1"
@@ -20,7 +20,7 @@ def lines_from(session):
 def merchandise_total(session):
     """Re-derive prices from the server-owned cart, not the client or Stripe total."""
     meta = session.get("metadata") or {}
-    total = cart_quote(lines_from(session))["total"]
+    total = cart_quote(lines_from(session), session_price_version(session))["total"]
     if (meta.get("sc_mode") != MARKER or meta.get("sc_total") != str(total)
             or session.get("currency") != "usd" or session.get("amount_subtotal") != total
             or session.get("livemode") is not False):
@@ -106,7 +106,7 @@ def update_quote(checkout, shipping, data):
         fingerprint = address_hash(checkout.stripe.webhook, session["id"], address)
         # User-selected policy: exact Printful shipping, no markup. For this
         # pilot choose the lowest eligible USD quote, deterministically.
-        rate = shipping.full_quote(lines_from(session), address)[0]
+        rate = shipping.full_quote(lines_from(session), address, session_price_version(session))[0]
         fields = {"shipping_options": [rate_option(rate["name"], rate["amount"])],
                   "metadata": {"sc_shipping_cents": str(rate["amount"]),
                                "sc_shipping_method": rate["id"],
