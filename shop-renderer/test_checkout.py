@@ -69,6 +69,11 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(fields["line_items"][0],{"price":self.stripe.price_id("team-jacket"),"quantity":1})
         self.assertEqual(fields["line_items"][1],{"price":self.stripe.price_id("dad-hat"),"quantity":2})
         self.assertNotIn("payment_method_types",fields)
+        self.assertEqual(set(fields["excluded_payment_method_types"]), {
+            "amazon_pay", "affirm", "afterpay_clearpay", "klarna", "cashapp",
+            "wechat_pay", "crypto", "paypal", "us_bank_account", "zip"})
+        self.assertNotIn("card", fields["excluded_payment_method_types"])
+        self.assertEqual(fields["wallet_options"], {"link": {"display": "never"}})
         self.assertEqual(fields["integration_identifier"],"embedded_web_0001")
         self.assertEqual(json.loads(fields["metadata"]["sc_line_0"])["name"],"MINEWEASER")
         self.assertEqual(fields["ui_mode"],"embedded_page")
