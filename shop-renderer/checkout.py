@@ -13,6 +13,14 @@ import stripe as stripe_sdk
 
 PRICES = {"team-jacket": 6900, "dad-hat": 1950}
 INTEGRATION_IDENTIFIER = "embedded_web_0001"
+# Keep merchandise guest checkout simple. These per-session exclusions leave
+# Stripe's dynamic selection enabled and do not change account-wide settings
+# (which may later be used for memberships). Link's enrollment prompt is
+# separately disabled with wallet_options.
+MERCHANDISE_EXCLUSIONS = (
+    "amazon_pay", "affirm", "afterpay_clearpay", "klarna", "cashapp",
+    "wechat_pay", "crypto", "paypal", "us_bank_account", "zip",
+)
 PRICE_ENV = {"team-jacket": "STRIPE_TEST_JACKET_PRICE_ID", "dad-hat": "STRIPE_TEST_HAT_PRICE_ID"}
 SIZES = ("XS", "S", "M", "L", "XL", "2XL", "3XL")
 COLORS = ("Black", "Dark Grey")
@@ -233,8 +241,10 @@ class Checkout:
         fields = {"mode": "payment", "ui_mode": "embedded_page",
                   "integration_identifier": INTEGRATION_IDENTIFIER,
                   "return_url": origin + "/shop/checkout/?session_id={CHECKOUT_SESSION_ID}",
-                  # Sandbox totals are USD merchandise only. Payment methods are
-                  # managed dynamically by Stripe, not hardcoded.
+                  # Keep dynamic payment methods; exclude the less relevant
+                  # or asynchronous methods for this merchandise sandbox.
+                  "excluded_payment_method_types": list(MERCHANDISE_EXCLUSIONS),
+                  "wallet_options": {"link": {"display": "never"}},
                   "adaptive_pricing": {"enabled": False},
                   "automatic_tax": {"enabled": False},
                   "metadata": {"sc_mode": MARKER, "sc_access": digest(token),
