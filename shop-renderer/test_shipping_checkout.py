@@ -56,6 +56,11 @@ class ShippingFormTests(unittest.TestCase):
         self.assertEqual(self.stripe.calls[-1][2]["ui_mode"],"embedded_page")
     def test_full_address_exact_rate_and_signed_webhook(self):
         self.assertEqual(self.stripe.calls[0][2]["shipping_address_collection"],{"allowed_countries":["US"]})
+        fields = self.stripe.calls[0][2]
+        self.assertEqual(fields["wallet_options"], {"link": {"display":"never"}})
+        self.assertIn("crypto", fields["excluded_payment_method_types"])
+        self.assertNotIn("payment_method_types", fields)
+        self.assertNotIn("card", fields["excluded_payment_method_types"])
         result=self.quote()
         self.assertEqual(result,{"shipping_amount":825,"total":11625,"method":"Standard","mode":"test_only"})
         self.assertEqual(self.renderer.calls[-1][2]["recipient"],

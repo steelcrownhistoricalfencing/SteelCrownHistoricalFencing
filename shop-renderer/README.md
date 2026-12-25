@@ -61,6 +61,15 @@ Leave `STRIPE_TEST_SHIPPING_FORM` unset (or `0`) until this version's site and b
 
 Before enabling: verify that the shipping form, Stripe.js, CSP, restricted key permissions, Stripe metadata update, displayed final totals, wallet exclusion, webhook and address matching actually work against the configured sandbox. Test address changes, failed rates, fast edits, timeouts, expired sessions, declines and replay. A browser can be tampered with, so the webhook must never record a mismatched payment. Do not treat test payment recording as fulfillment. Any mismatched paid sandbox session requires reconciliation; do not deploy this flow live. The single-worker free service and Stripe's 20-second update window can cause timeouts during cold starts or slow Printful responses; a failed update blocks payment.
 
+New merchandise Checkout Sessions use Stripe's per-session
+`excluded_payment_method_types` and `wallet_options.link.display=never` to
+remove unnecessary payment methods and the optional Link phone/account
+enrollment. Stripe still manages payment methods dynamically; cards are not
+excluded, and no account-wide payment settings are changed. This applies to
+both sandbox checkout surfaces; it does not configure future membership
+payments. Verify the actual deployed Stripe form, not just the mocked
+browser tests, to confirm the remaining methods and absence of the Link prompt.
+
 ### Private owner order review (sandbox only)
 
 The owner dashboard is deliberately unavailable until at least one separate strong owner password is configured in Render. Choose a unique, preferably randomly generated password (12–128 printable ASCII characters, including punctuation but no spaces). This minimum is for sandbox testing only; prefer a longer password and stronger authentication with MFA before accepting live customer orders. Add one or both of the following environment variables directly in the existing free service, without committing or sending passwords in chat:
