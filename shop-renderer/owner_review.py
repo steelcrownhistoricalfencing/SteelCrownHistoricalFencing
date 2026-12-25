@@ -53,6 +53,7 @@ ACTIONS = {
     "auto": ({"queued", "draft_ready", "approved", "held", "auto_error"}, "auto_ready", "Run sandbox processing"),
     "approve": ({"draft_ready"}, "approved", "Simulate owner approval"),
     "ship": ({"approved"}, "shipped", "Simulate shipment"),
+    "recheck_cost": ({"auto_ready"}, "auto_ready", "Refresh cost estimate"),
 }
 NOTICES = {"auto_ready": "Sandbox processing completed automatically. Nothing was sent to Printful.",
            "auto_error": "Sandbox processing needs attention. No order was sent.",
@@ -60,6 +61,8 @@ NOTICES = {"auto_ready": "Sandbox processing completed automatically. Nothing wa
            "held": "Sandbox order placed on hold.",
            "approved": "Sandbox approval recorded. Production remains disabled.",
            "shipped": "Sandbox shipment simulated. No shipment or email was created."}
+NOTICES.update(cost_checked="Printful estimate refreshed. No order was sent.",
+               cost_unavailable="Printful estimate unavailable. No order was sent.")
 
 
 def esc(value):
@@ -189,7 +192,7 @@ class OwnerReview:
         key = "sc-owner-" + digest(sid + json.dumps(fields, sort_keys=True))
         updated = self.checkout.stripe.call("POST", "/v1/checkout/sessions/" + sid, {"metadata": fields}, key)
         if (updated.get("id") != sid or verified_state(updated, self.checkout.stripe.webhook) != target
-                or any((updated.get("metadata") or {}).get(k) != v for k, v in fields.items())):
+                or any((updated.get("metadata") or {}).get(k, "") != v for k, v in fields.items())):
             raise CheckoutError(409, "Review update could not be verified. Refresh before retrying.")
         return target
 
@@ -266,6 +269,24 @@ class OwnerReview:
             raise CheckoutError(403, "Invalid owner review request.")
         if action == "auto":
             return self.auto_process(sid, user)
+        if action == "recheck_cost":
+            # The owner can retry a read-only estimate on an existing
+            # verified sandbox receipt without creating another payment or
+            # rerunning the fulfillment simulation.
+            with self.lock:
+                session = self.checkout.verified(sid)
+                if (verified_state(session, self.checkout.stripe.webhook) != "auto_ready"
+                        or self.durable_status(session, "auto_ready") == "missing"):
+                    raise CheckoutError(409, "A verified sandbox draft is required to refresh costs.")
+                fingerprint, request = self.plan_hash(session, with_request=True)
+                if not hmac.compare_digest(session["metadata"].get("sc_review_hash", ""), fingerprint):
+                    raise CheckoutError(409, "Draft details changed. No cost estimate was requested.")
+                stamp = str(int(self.clock()))
+                fields = estimate(session, request, self.renderer.remote,
+                                  self.checkout.stripe.webhook, stamp)
+                fields.update(sc_review_recheck_cost_by=user, sc_review_recheck_cost_at=stamp)
+                self.write_review(session, fields, "auto_ready")
+                return "cost_unavailable" if fields["sc_cost_state"] == "unavailable" else "cost_checked"
         allowed, target, _ = ACTIONS[action]
         # The deployed sandbox intentionally has one worker. All owner actions
         # are serialized here, and their states persist in Stripe across restarts.
@@ -351,12 +372,12 @@ class OwnerReview:
         actions = []
         # Keep old manual actions valid for already-open pages, but only expose
         # the single recovery action (and hold) in the new dashboard.
-        for action in ("auto", "hold"):
+        for action in ("auto", "hold", "recheck_cost"):
             allowed, _, label = ACTIONS[action]
-            if state in allowed:
+            if state in allowed and not (action == "recheck_cost" and durable == "missing"):
                 if action == "auto" and state == "auto_error":
                     label = "Retry sandbox processing"
-                actions.append(f'<form method="post" action="{PATH}"><input type="hidden" name="sid" value="{esc(sid)}"><input type="hidden" name="action" value="{esc(action)}"><input type="hidden" name="csrf" value="{esc(self.csrf(user, sid, action))}"><button class="{"secondary" if action == "hold" else "primary"}">{esc(label)}</button></form>')
+                actions.append(f'<form method="post" action="{PATH}"><input type="hidden" name="sid" value="{esc(sid)}"><input type="hidden" name="action" value="{esc(action)}"><input type="hidden" name="csrf" value="{esc(self.csrf(user, sid, action))}"><button class="{"secondary" if action in {"hold","recheck_cost"} else "primary"}">{esc(label)}</button></form>')
         history = []
         meta = session["metadata"]
         for action, (_, _, label) in ACTIONS.items():
