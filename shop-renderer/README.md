@@ -33,7 +33,7 @@ Create a Steel Crown Stripe sandbox. In Render, configure the following environm
 
 Also configure `STRIPE_TEST_JACKET_PRICE_ID` ($69.00 USD) and `STRIPE_TEST_HAT_PRICE_ID` ($19.50 USD) from the same sandbox catalog. Set all five from the same sandbox. Deploy and use only fictional customer details and Stripe test cards. The checkout config is disconnected unless the restricted key, webhook secret and distinct catalog price IDs are present; live-mode keys and live responses/events are rejected. The official Stripe Python SDK and Stripe.js implement the accepted Stripe integration plan. Prices are verified against the sandbox catalog and enforced server-side ($69.00 jacket, $19.50 hat); the shipping-aware test form adds the verified Printful rate, while tax remains disabled. Personalized cart lines require a recently completed matching mockup before a Checkout Session is created. An expired preview should be regenerated, then the old cart line replaced. The tab-scoped cart retains options and a checkout access token in session storage, not card data. Stripe creates the secure embedded payment form.
 
-Stripe event signatures are verified using the raw body and timestamp. A verified paid test session records a single idempotent metadata marker in Stripe. The signed successful payment webhook then automatically simulates fulfillment preparation for eligible non-custom merchandise. No actual fulfillment, email or real charge occurs. No payment data or order state is persisted on the free Render instance; sandbox review transitions are stored as limited metadata in Stripe. Test session metadata includes selected variant/name and quantity to validate the future handoff; production artwork is not stored by this system. Before launch, verify actual sandbox transactions, webhook delivery and payment failures; obtain production-ready art, implement durable order storage/idempotency, shipping/tax, refund and privacy policies, fulfillment review, and complete production security/compliance review. Never enable live mode by changing key prefixes here.
+Stripe event signatures are verified using the raw body and timestamp. A verified paid test session records a single idempotent metadata marker in Stripe. The signed successful payment webhook then automatically simulates fulfillment preparation for eligible non-custom merchandise. No actual fulfillment, email or real charge occurs. Sandbox review transitions are stored as limited metadata in Stripe. When SHOP_SANDBOX_LEDGER_DIR is configured on a mounted disk, a private SQLite ledger also stores a deterministic reference, keyed plan fingerprint, creation state and synthetic local receipt ID. It never stores payment credentials or recipient details. Test session metadata includes selected variant/name and quantity to validate the future handoff; production artwork is not stored by this system. Before launch, verify actual sandbox transactions, webhook delivery and payment failures; obtain production-ready art, implement durable order storage/idempotency, shipping/tax, refund and privacy policies, fulfillment review, and complete production security/compliance review. Never enable live mode by changing key prefixes here.
 
 Official docs: https://docs.stripe.com/checkout/embedded/quickstart and https://docs.stripe.com/webhooks/signature.
 
@@ -165,12 +165,59 @@ verified local source and still checks the Printful template revision, back
 placement dimensions and DPI. Only temporary personalized mockup art is passed
 to the mockup API. Production remains blocked.
 
-On the current free instance, the default private directory is temporary and
-can be lost when the service restarts, sleeps or deploys. For future production,
-mount private durable storage and configure `SHOP_ARTWORK_DIR` to a dedicated
-owner-only subdirectory of that disk; keep a backup of both original files.
+The default private directory is temporary and can be lost on restart. The
+paid sandbox service now has a 1 GB disk mounted at `/var/data`;
+`SHOP_ARTWORK_DIR=/var/data/artwork` points to its owner-only subdirectory.
+Verify the mount and original digest after deployment; keep a separate backup
+of both original files.
 Do not put original artwork, customer-named files or credentials in the public
 website repository. Do not treat a successful upload or rendered preview as a
 production approval. If local artwork is absent, an authenticated Printful file
 record may supply an allowlisted URL; only exact digest-matching bytes will be
 accepted, including when Printful labels the original URL as a preview.
+
+### Durable local sandbox draft reconciliation
+
+The running sandbox uses verified Stripe session metadata and **never writes
+orders to Printful**. Deploy `SHOP_SANDBOX_LEDGER_DIR=/var/data/sandbox-orders`
+with the mounted Render disk. `draft_ledger.py` provides a durable SQLite
+creation claim, exercised by `sandbox_drafts.py` through an entirely local
+synthetic receipt table. Test receipt IDs are not Printful IDs and this database
+must never be reused as a production ledger. It stores only the deterministic external
+reference, HMAC of the verified order plan, state and verified provider order
+ID. It never stores the underlying recipient, artwork, API credentials, or
+payment credentials. Use a private, durable, backed-up directory and a
+restart-safe process; do not put it on the Free service's ephemeral
+filesystem. The unit tests exercise concurrent and repeated delivery, a crash
+before creation, an ambiguous timeout after creation, lookup unavailability,
+changed plans, and different references sharing a provider ID. When configured, the signed test webhook or verified checkout return uses
+the local simulation after payment and mapping checks, before marking
+processing complete in Stripe. The owner dashboard verifies the matching
+receipt and flags missing storage; duplicate deliveries or ambiguous creation
+claims never create another receipt. A storage outage is retryable; a missing
+mount is not silently replaced with temporary storage. Historical processed
+sandbox sessions remain unchanged. Cost estimates remain informational. No
+Printful creation, confirmation, notification, or real payment is possible.
+
+Future real transport: after independently verifying the paid order, approved
+product/artwork and fresh acceptable cost, query Printful
+`GET /orders/@{external_id}`. Only an explicit authoritative absence may
+permit an atomic, durable creation claim. Commit the claim before sending
+one unconfirmed `POST /orders?confirm=false&update_existing=false`; never
+blindly repeat a write after a timeout or crash. Then look the draft up by
+external ID and compare exact approved items, quantities, recipient and
+shipping selection rather than trusting its external ID alone. Keep ambiguous
+or mismatched orders in review. The prototype deliberately does not implement
+automatic confirmation, refunds, tracking, sending notifications or any live
+transport. Do not enable any of those without a durable production deployment,
+approved mappings and artwork, explicit permissions, tested payment and event
+reconciliation, and agreed limits/exception handling.
+
+Operational evidence from sandbox tests: full-resolution personalized
+back mockups rendered using the exact verified uploaded source; a standard
+hat checkout completed with the real Printful rate and automatically persisted
+the sandbox review status in Stripe. Printful returned HTTP 403 (scope)
+for the read-only order cost estimate. Keep that as unavailable, not a
+positive margin; ensure verified cost and shipping before any eventual
+production confirmation. A token with broader order authority must be a
+separately authorized, store-scoped credential, stored securely.
