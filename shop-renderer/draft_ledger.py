@@ -1,7 +1,7 @@
 """Offline reconciliation primitives for a future durable fulfillment worker.
 
-This module has no network transport and is intentionally not imported by the
-sandbox service. It cannot create or confirm Printful orders. A future worker
+This module has no network transport. The sandbox service only exercises it
+using local synthetic receipts. It cannot create or confirm Printful orders. A future worker
 must validate a paid Stripe session, approved product mappings and fresh costs
 before deriving its keyed plan fingerprint and invoking these primitives.
 """
