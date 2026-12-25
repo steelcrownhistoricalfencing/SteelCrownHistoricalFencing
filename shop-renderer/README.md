@@ -242,3 +242,40 @@ An authenticated owner can select **Refresh cost estimate** on an already
 processed sandbox order to verify the cost without repeating checkout or
 creating another simulated receipt. Changed product mappings, unverified
 payments and missing local receipts block this action.
+
+#### Reconciled shipping and estimated contribution
+
+Printful's order-cost endpoint can return a price as a JSON number with a
+binary floating-point artifact. The cost parser accepts a tiny deviation
+from an exact cent while rejecting real sub-cent amounts, invalid currencies,
+nonfinite values and excessive amounts. The owner review stores an optional
+signed cost breakdown (product subtotal, digitization, Printful tax) and
+displays the estimated contribution after an illustrative standard US
+domestic card fee of 2.9% + $0.30. This is not a report of actual Stripe
+fees, customer sales tax, or net profit. The cost exception queue includes
+missing estimates, shipping mismatches and nonpositive estimated
+contribution even after the local sandbox receipt is successfully created.
+An embroidery digitization charge may be one-time per unique design and
+embroidery type; never assume it has already been paid unless Printful's
+fresh estimate confirms that. Keep real payment and fulfillment disabled.
+
+With the dedicated estimate credential configured, the full-address
+checkout now uses the chosen shipping method from the rate endpoint and
+reconciles its shipping amount with the read-only exact-item order-cost
+endpoint before updating Stripe. The cart ZIP-level estimate remains
+provisional. The exact synced/template mapping is shared with the draft
+review. For personalized jackets only the unmodified template is used to
+estimate shipping; subsequent paid review still blocks the complete order
+and no blank jacket can be submitted in place of the named artwork. If
+the cost endpoint fails, the final shipping update fails rather than
+silently accepting a different quote. Both shipping and cost requests use
+shorter upstream timeouts to reduce the risk of exceeding Stripe's
+update window. Check latency and retry on the deployed form before launch.
+No actual Printful order write, new payment, email or shipment is enabled.
+Real fulfillment requires separately approved cost thresholds, fresh cost
+and stock checks, reviewed artwork and tax configuration.
+
+References:
+- https://developers.printful.com/docs/#tag/Shipping-Rate-API
+- https://help.printful.com/hc/en-us/articles/50263327450257-What-are-digitization-and-adjustment-fees-for-embroidery
+- https://stripe.com/pricing
