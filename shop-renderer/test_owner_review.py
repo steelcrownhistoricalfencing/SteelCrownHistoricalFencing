@@ -321,6 +321,46 @@ class OwnerReviewTests(unittest.TestCase):
                 with self.assertRaises(ApiError):printful(method,path,{})
             network.assert_not_called()
 
+    def test_binary_float_artifacts_not_subcent_or_nonfinite_values(self):
+        from cost_review import cents
+        self.assertEqual(cents(4.690000000000001), 469)
+        self.assertEqual(cents(16.690000000000005), 1669)
+        for value in (4.691, 4.695, "4.690", -0.01, float("inf"), float("nan"), True, 1e10):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                cents(value)
+
+    def test_detailed_cost_exception_and_card_fee(self):
+        from cost_review import read_cost, needs_attention
+        self.renderer.costs = {"currency":"USD", "subtotal":18.05,
+            "shipping":4.690000000000001, "digitization":0.0, "tax":1.05, "total":23.79}
+        self.checkout.webhook(*signed_review_event())
+        cost = read_cost(self.stripe.sessions[SID], KEY)
+        self.assertEqual(cost["state"], "positive")
+        self.assertEqual(cost["breakdown"], {"subtotal":1805,"digitization":0,"tax":105})
+        self.assertEqual(cost["card_fee_estimate"], 100)
+        self.assertEqual(cost["after_card_fee"], -60)
+        self.assertTrue(needs_attention(cost))
+        _,_,body=self.call(credentials=auth())
+        self.assertIn("Sandbox processed · cost review required", body)
+        self.assertIn("Needs attention", body)
+        self.assertIn("Estimated contribution after card fee: <strong>-$0.60", body)
+        self.assertIn("Printful tax: $1.05", body)
+        self.assertIn("Digitization: $0.00", body)
+        self.stripe.sessions[SID]["metadata"]["sc_cost_breakdown"] = "{}"
+        self.assertEqual(read_cost(self.stripe.sessions[SID],KEY)["state"],"not_checked")
+
+    def test_original_cost_signature_remains_valid(self):
+        from cost_review import signature, read_cost
+        meta = self.stripe.sessions[SID]["metadata"]
+        fields = {"sc_cost_state":"positive", "sc_cost_total":"1669",
+            "sc_cost_shipping":"469", "sc_cost_at":"1798060100"}
+        fields["sc_cost_sig"] = signature(SID,fields,KEY)
+        meta.update(fields)
+        cost = read_cost(self.stripe.sessions[SID], KEY)
+        self.assertEqual(cost["state"],"positive")
+        self.assertEqual(cost["after_card_fee"],650)
+        self.assertEqual(cost["breakdown"],{})
+
     def test_quote_scope_failure_and_tampered_metadata(self):
         original=self.renderer.remote
         def remote(method,path,body=None):
