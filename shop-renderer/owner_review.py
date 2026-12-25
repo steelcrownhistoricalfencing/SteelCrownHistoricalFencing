@@ -12,6 +12,7 @@ import html
 import json
 import os
 import re
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -25,6 +26,8 @@ from fulfillment import draft_review
 from cost_review import estimate, read_cost
 from shipping_checkout import is_form, lines_from, verify_form
 from artwork_store import LIMIT as ARTWORK_LIMIT
+from draft_ledger import LedgerError, LookupUnavailable
+from sandbox_drafts import SandboxDrafts
 
 PATH = "/owner/orders"
 ARTWORK_PATH = "/owner/artwork"
@@ -101,9 +104,11 @@ def draft_request(plan):
 
 
 class OwnerReview:
-    def __init__(self, checkout, renderer, env=None, clock=time.time):
+    def __init__(self, checkout, renderer, env=None, clock=time.time, sandbox_drafts=None):
         env = os.environ if env is None else env
         self.checkout, self.renderer, self.clock = checkout, renderer, clock
+        self.sandbox_directory = env.get("SHOP_SANDBOX_LEDGER_DIR", "")
+        self.sandbox_drafts = sandbox_drafts
         self.passwords = {user: env.get(key, "") for user, key in USERS.items()}
         self.passwords = {user: pw for user, pw in self.passwords.items() if PASSWORD.fullmatch(pw)}
         # Require distinct accounts when both are configured.
@@ -112,6 +117,27 @@ class OwnerReview:
         self.lock = threading.Lock()
         self.auth_lock = threading.Lock()
         self.failed = deque()
+
+    def local_drafts(self):
+        if self.sandbox_drafts is not None:
+            return self.sandbox_drafts
+        if self.sandbox_directory:
+            # Do not silently fall back to ephemeral storage if the disk is
+            # missing. Recheck the mount on every operation.
+            return SandboxDrafts.open_mounted(self.sandbox_directory)
+        return None
+
+    def durable_status(self, session, state):
+        meta = session.get("metadata") or {}
+        if state != "auto_ready" or meta.get("sc_review_ledger") != "simulated_v1":
+            return None
+        try:
+            drafts = self.local_drafts()
+            if drafts and drafts.verified(meta["sc_draft_ref"],meta["sc_review_hash"]):
+                return "verified"
+        except (LedgerError, LookupUnavailable, OSError, sqlite3.Error):
+            pass
+        return "missing"
 
     def authenticate(self, header):
         if not self.passwords:
@@ -182,7 +208,7 @@ class OwnerReview:
             if state == "auto_ready":
                 return state
             if user is None:
-                if state != "queued" and not (state == "auto_error" and meta.get("sc_review_auto_error") == "provider"):
+                if state != "queued" and not (state == "auto_error" and meta.get("sc_review_auto_error") in {"provider","storage"}):
                     return state
             elif state not in ACTIONS["auto"][0]:
                 raise CheckoutError(409, "This order is not eligible for sandbox processing.")
@@ -208,6 +234,28 @@ class OwnerReview:
             # production approval; no draft or confirmation request is sent.
             fields.update(estimate(session, request, self.renderer.remote,
                                    self.checkout.stripe.webhook, stamp))
+            # This adapter stores LOCAL SYNTHETIC receipts only. No Printful
+            # draft transport is wired, even if a cost estimate is positive.
+            if self.sandbox_directory or self.sandbox_drafts is not None:
+                reason = None
+                try:
+                    drafts = self.local_drafts()
+                    record = drafts.process(meta["sc_draft_ref"],fingerprint)
+                    if record.state == "draft_verified" and drafts.verified(meta["sc_draft_ref"],fingerprint):
+                        fields["sc_review_ledger"] = "simulated_v1"
+                    else:
+                        reason = "storage" if record.state == "queued" else "reconciliation"
+                except LedgerError:
+                    reason = "reconciliation"
+                except (LookupUnavailable, OSError, sqlite3.Error):
+                    reason = "storage"
+                if reason:
+                    fields.update(sc_review_state="auto_error",sc_review_auto_error=reason)
+                    if state != "auto_error" or meta.get("sc_review_auto_error") != reason:
+                        self.write_review(session,fields,"auto_error")
+                    if user is None and reason == "storage":
+                        raise CheckoutError(502,"Sandbox storage is unavailable; processing will be retried.") from None
+                    return "auto_error"
             fields.update(sc_review_state="auto_ready", sc_review_hash=fingerprint,
                           sc_review_auto_error="resolved")
             return self.write_review(session, fields, "auto_ready")
@@ -241,7 +289,7 @@ class OwnerReview:
             # Metadata-only update. This cannot submit an order or charge.
             return self.write_review(session, fields, target)
 
-    def card(self, user, session):
+    def card(self, user, session, durable=None):
         state = verified_state(session, self.checkout.stripe.webhook)
         sid = session["id"]
         reference = "sc-" + digest(sid)[:24]
@@ -250,7 +298,8 @@ class OwnerReview:
         created = session.get("created")
         date = datetime.fromtimestamp(created, timezone.utc).strftime("%b %d, %Y · %H:%M UTC") if (
             type(created) is int and 0 <= created <= 4102444800) else "Date unavailable"
-        badge = f'<span class="status {esc(state)}">{esc(LABELS[state])}</span>'
+        badge_state = "auto_error" if durable == "missing" else state
+        badge = f'<span class="status {esc(badge_state)}">{esc(LABELS[badge_state])}</span>'
         if state == "unverified":
             return f'<article><header><div><h2>{esc(reference)}</h2><p>{esc(date)}</p></div>{badge}</header><p>Payment, shipping, or webhook verification is incomplete. Inspect this session in the Stripe sandbox. No review actions are available.</p></article>'
         items, summaries = [], []
@@ -282,9 +331,18 @@ class OwnerReview:
         elif state == "auto_ready":
             detail = ("Payment, shipping and product mapping checks passed. A fulfillment request was prepared "
                       "automatically in sandbox; no order was sent and no shipment has occurred.")
+            if durable == "verified":
+                detail += " Local sandbox draft verified on persistent storage; duplicate creation is blocked."
+            elif durable == "missing":
+                detail = ("The payment was recorded, but the local sandbox draft could not be reverified. "
+                          "Investigate storage before proceeding; no draft will be recreated automatically.")
         elif state == "auto_error":
-            detail = ("The product mapping or provider response needs attention. Check the saved Printful product "
-                      "or template, then retry. No order was sent.")
+            if meta.get("sc_review_auto_error") in {"storage","reconciliation"}:
+                detail = ("The local sandbox draft needs reconciliation. Retry only after checking persistent storage; "
+                          "an ambiguous creation will not be repeated. No order was sent.")
+            else:
+                detail = ("The product mapping or provider response needs attention. Check the saved Printful product "
+                          "or template, then retry. No order was sent.")
         elif state == "shipped":
             detail = "Previously completed manual shipment simulation. No order or shipment was sent."
         else:
@@ -332,7 +390,8 @@ class OwnerReview:
         attention, processed = [], []
         for session in relevant:
             state = verified_state(session, self.checkout.stripe.webhook)
-            (processed if state in {"auto_ready", "shipped"} else attention).append(self.card(user, session))
+            durable = self.durable_status(session,state)
+            (processed if state in {"auto_ready", "shipped"} and durable != "missing" else attention).append(self.card(user, session, durable))
         cards = (('<h2>Needs attention</h2>' + "".join(attention)) if attention else "")
         cards += (('<h2>Processed</h2>' + "".join(processed)) if processed else "")
         if not cards:
@@ -349,10 +408,13 @@ class OwnerReview:
     def artwork_page(self, user):
         verified = self.renderer.artwork_store.read() is not None
         status = "Original artwork verified and available for sandbox rendering." if verified else "Original artwork not currently stored."
+        persistent = os.path.ismount(self.renderer.artwork_store.directory.parent)
+        storage = ("Persistent disk attached; the verified original is retained across deployments. Keep a separate backup."
+                   if persistent else "Temporary storage may clear the original after a deploy or restart.")
         return document("Jacket artwork",
             f'<header class="top"><div><p class="brand">STEEL CROWN</p><h1>Jacket artwork</h1></div><p>Signed in as {esc(user.capitalize())}</p></header>'
             '<p class="banner"><strong>Sandbox only.</strong> This installs the exact reviewed back logo for Printful mockups. It does not approve production or send any orders.</p>'
-            f'<article><h2>{esc(status)}</h2><p>Upload the original 3000 × 3000 PNG, Steel_Crown_Logo_150DPI.png. Only the pre-reviewed file fingerprint is accepted. Free hosting may clear the stored artwork after a deploy, restart or inactivity.</p>'
+            f'<article><h2>{esc(status)}</h2><p>Upload the original 3000 × 3000 PNG, Steel_Crown_Logo_150DPI.png. Only the pre-reviewed file fingerprint is accepted. {esc(storage)}</p>'
             f'<form method="post" action="{ARTWORK_PATH}" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{esc(self.csrf(user,"artwork","upload"))}"><p><label for="original">Original back artwork</label></p><input id="original" type="file" name="artwork" accept="image/png,.png" required><p><button class="primary">Verify and store artwork</button></p></form></article>'
             f'<nav><a href="{PATH}">Return to orders</a></nav>')
 
