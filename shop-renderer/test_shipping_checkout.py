@@ -54,6 +54,17 @@ class ShippingFormTests(unittest.TestCase):
             self.checkout.create(self.request, ORIGIN, shipping_form=True)
         self.checkout.create(self.request,ORIGIN)
         self.assertEqual(self.stripe.calls[-1][2]["ui_mode"],"embedded_page")
+    def test_previous_price_shipping_and_paid_receipt(self):
+        session=self.stripe.session
+        del session["metadata"]["sc_price_version"]
+        session["metadata"]["sc_total"]="10800"
+        session.update(amount_total=10800,amount_subtotal=10800)
+        self.assertEqual(self.quote()["total"],11625)
+        self.assertEqual(self.renderer.calls[-1][2]["items"][1]["value"],"19.50")
+        self.paid()
+        self.assertTrue(verify_form(session,self.stripe.webhook,paid=True))
+        session["metadata"]["sc_price_version"]="v2"
+        self.assertFalse(verify_form(session,self.stripe.webhook,paid=True))
     def test_full_address_exact_rate_and_signed_webhook(self):
         self.assertEqual(self.stripe.calls[0][2]["shipping_address_collection"],{"allowed_countries":["US"]})
         fields = self.stripe.calls[0][2]
@@ -62,7 +73,7 @@ class ShippingFormTests(unittest.TestCase):
         self.assertNotIn("payment_method_types", fields)
         self.assertNotIn("card", fields["excluded_payment_method_types"])
         result=self.quote()
-        self.assertEqual(result,{"shipping_amount":825,"total":11625,"method":"Standard","mode":"test_only"})
+        self.assertEqual(result,{"shipping_amount":825,"total":13125,"method":"Standard","mode":"test_only"})
         self.assertEqual(self.renderer.calls[-1][2]["recipient"],
                          {"country_code":"US","state_code":"NC","zip":"28202","city":"Charlotte",
                           "address1":"100 Example Street","address2":"Unit 1"})
@@ -92,7 +103,7 @@ class ShippingFormTests(unittest.TestCase):
         self.renderer.review_template = lambda: (112524645,{"M":10879})
         result = self.quote()
         self.assertEqual(result["shipping_amount"],865)
-        self.assertEqual(result["total"],11665)
+        self.assertEqual(result["total"],13165)
         method,path,body = calls[-1]
         self.assertEqual((method,path),("POST","/orders/estimate-costs"))
         self.assertEqual(body["shipping"],"STANDARD")
@@ -142,7 +153,7 @@ class ShippingFormTests(unittest.TestCase):
         self.quote()
         self.update["shipping_details"]={"address":{**ADDRESS,"postal_code":"28203"}}
         self.renderer.rates=[{"id":"STANDARD","name":"Standard","currency":"USD","rate":"9.50"}]
-        self.assertEqual(self.quote()["total"],11750)
+        self.assertEqual(self.quote()["total"],13250)
         self.paid()
         self.assertFalse(verify_form(self.stripe.session,self.stripe.webhook,paid=True))
         self.paid(self.update["shipping_details"]["address"])
@@ -176,9 +187,9 @@ class ShippingFormTests(unittest.TestCase):
         session=self.stripe.session
         # Construct a valid hat-only fixture from server-owned metadata.
         del session["metadata"]["sc_line_0"]
-        session["metadata"]["sc_total"]="3900"
-        session["amount_subtotal"]=3900
-        session["amount_total"]=4725
+        session["metadata"]["sc_total"]="5400"
+        session["amount_subtotal"]=5400
+        session["amount_total"]=6225
         renderer=Mock()
         renderer.remote.return_value={"sync_product":{"external_id":"6b2967b4a1dbf2"},
             "sync_variants":[{"id":888,"variant_id":102,"synced":True,"external_id":"6b2967b4a1dca7"}]}

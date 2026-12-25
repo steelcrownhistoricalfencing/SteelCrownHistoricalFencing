@@ -76,7 +76,7 @@ def test_browser():
                             route.fulfill(status=204, headers=headers)
                             return
                         if url.endswith("/api/cart/quote"):
-                            data = {"total": 1950}
+                            data = {"total": 2700}
                         elif url.endswith("/api/checkout/config"):
                             data = {"mode": "test_only", "connected": True,
                                     "publishable_key": "pk_test_fake", "shipping_form": True}
@@ -90,7 +90,7 @@ def test_browser():
                                               body='{"error":"Shipping unavailable"}')
                                 return
                             cents = 469 if postal == "28202" else 590
-                            data = {"shipping_amount": cents, "total": 1950 + cents,
+                            data = {"shipping_amount": cents, "total": 2700 + cents,
                                     "method": "Standard", "mode": "test_only"}
                         else:
                             raise AssertionError("Unexpected endpoint")
@@ -117,11 +117,11 @@ def test_browser():
                              line1:'100 Example Street',line2:''}}}})""", postal)
 
                     change("28202")
-                    page.get_by_text("Shipping: $4.69 · Test total: $24.19.", exact=False).wait_for()
+                    page.get_by_text("Shipping: $4.69 · Test total: $31.69.", exact=False).wait_for()
                     page.evaluate("()=>window.scFormEvents.confirm({})")
                     assert page.evaluate("window.confirmCount") == 1
                     change("28203")
-                    page.get_by_text("Shipping: $5.90 · Test total: $25.40.", exact=False).wait_for()
+                    page.get_by_text("Shipping: $5.90 · Test total: $32.90.", exact=False).wait_for()
                     change("00000")
                     page.get_by_text("Shipping is unavailable.", exact=False).wait_for()
                     page.evaluate("()=>window.scFormEvents.confirm({})")

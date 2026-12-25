@@ -39,14 +39,14 @@ class ShippingTests(unittest.TestCase):
     def test_mixed_cart(self):
         result = self.shipping.quote(self.data)
         self.assertTrue(result["estimate_only"])
-        self.assertEqual(result["merchandise_total"],10800)
+        self.assertEqual(result["merchandise_total"],12300)
         self.assertEqual([r["amount"] for r in result["rates"]],[825,1820])
-        self.assertEqual(result["rates"][0]["estimated_total"],11625)
+        self.assertEqual(result["rates"][0]["estimated_total"],13125)
         self.assertEqual(result["rates"][0]["max_delivery_days"],7)
         self.assertEqual(self.renderer.calls[-1],("POST","/shipping/rates",{
             "recipient":{**DEST,"country_code":"US"},
             "items":[{"variant_id":10879,"quantity":1,"value":"69.00"},
-                     {"variant_id":102,"quantity":2,"value":"19.50"}],
+                     {"variant_id":102,"quantity":2,"value":"27.00"}],
             "currency":"USD","locale":"en_US"}))
         self.assertNotIn("TEST",str(self.renderer.calls))
 

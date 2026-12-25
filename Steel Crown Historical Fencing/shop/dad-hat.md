@@ -6,7 +6,7 @@ hide:
   - navigation
 ---
 
-<div class="sc-shop sc-product-page" data-sc-shop data-product="dad-hat" data-price-cents="1950" markdown="0">
+<div class="sc-shop sc-product-page" data-sc-shop data-product="dad-hat" data-price-cents="2700" markdown="0">
   <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Dad Hat</span><a class="sc-cart-link" href="../cart/">Cart <span data-cart-count>0</span></a></nav>
   <p class="sc-shop-notice"><strong>Test store</strong> · No real payments or shipments.</p>
   <div class="sc-shop-grid">
@@ -31,7 +31,7 @@ hide:
       <h1 id="sc-shop-product-name">Steel Crown Dad Hat</h1>
       <p class="sc-shop-product-type">Yupoong Classic Dad Hat · Flat embroidery</p>
       <p class="sc-shop-product-description">A low-profile cotton cap with the Steel Crown emblem embroidered across the front. Relaxed fit, curved brim and an adjustable metal buckle.</p>
-      <p class="sc-product-price">$19.50 <span>USD</span></p>
+      <p class="sc-product-price">$27.00 <span>USD</span></p>
       <div class="sc-product-meta"><span>One size, adjustable</span><span>Made to order</span></div>
       <form class="sc-shop-form" autocomplete="off" inert>
         <fieldset class="sc-shop-field">
@@ -45,7 +45,7 @@ hide:
           <label for="sc-hat-quantity">Quantity</label>
           <select id="sc-hat-quantity" name="quantity"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select>
         </div>
-        <div class="sc-shop-total"><span>Merchandise subtotal</span><strong data-subtotal>$19.50</strong></div>
+        <div class="sc-shop-total"><span>Merchandise subtotal</span><strong data-subtotal>$27.00</strong></div>
         <button type="submit" class="sc-shop-test-button" disabled>Add to test cart</button>
         <p class="sc-order-note">Test cart only. Shipping and taxes are not included.</p>
         <p class="sc-order-note sc-cart-error" data-cart-error role="alert" hidden></p>
