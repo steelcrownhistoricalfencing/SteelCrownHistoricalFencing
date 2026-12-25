@@ -11,7 +11,15 @@ import unicodedata
 from collections import deque
 import stripe as stripe_sdk
 
-PRICES = {"team-jacket": 6900, "dad-hat": 1950}
+PRICE_VERSION = "v2"
+PRICES = {"team-jacket": 6900, "dad-hat": 2700}
+PRICE_SCHEDULES = {"v1": {"team-jacket": 6900, "dad-hat": 1950}, PRICE_VERSION: PRICES}
+
+
+def session_price_version(session):
+    # Existing Stripe-created sessions predate the price-version marker.
+    # Never use arbitrary prices from the browser, including for old receipts.
+    return (session.get("metadata") or {}).get("sc_price_version", "v1")
 INTEGRATION_IDENTIFIER = "embedded_web_0001"
 # Keep merchandise guest checkout simple. These per-session exclusions leave
 # Stripe's dynamic selection enabled and do not change account-wide settings
@@ -57,7 +65,10 @@ def normalized_name(value):
     return value
 
 
-def cart_quote(items):
+def cart_quote(items, price_version=PRICE_VERSION):
+    if not isinstance(price_version, str) or price_version not in PRICE_SCHEDULES:
+        raise CheckoutError(409, "Unknown checkout price schedule.")
+    prices = PRICE_SCHEDULES[price_version]
     if not isinstance(items, list) or not 1 <= len(items) <= 10:
         raise CheckoutError(400, "Add between 1 and 10 cart lines.")
     lines, count, total, seen = [], 0, 0, set()
@@ -65,7 +76,7 @@ def cart_quote(items):
         if not isinstance(item, dict):
             raise CheckoutError(400, "Invalid cart item.")
         product, qty = item.get("product"), item.get("quantity")
-        if not isinstance(product, str) or product not in PRICES or type(qty) is not int or not 1 <= qty <= 5:
+        if not isinstance(product, str) or product not in prices or type(qty) is not int or not 1 <= qty <= 5:
             raise CheckoutError(400, "Invalid product or quantity.")
         if product == "team-jacket":
             if set(item) != {"product", "quantity", "size", "name", "preview_id"} or item["size"] not in SIZES:
@@ -85,10 +96,10 @@ def cart_quote(items):
             raise CheckoutError(400, "Combine duplicate cart lines.")
         seen.add(identity)
         count += qty
-        subtotal = PRICES[product] * qty
+        subtotal = prices[product] * qty
         total += subtotal
         lines.append({"product": product, "quantity": qty, **spec,
-                      "unit_amount": PRICES[product], "subtotal": subtotal})
+                      "unit_amount": prices[product], "subtotal": subtotal})
     if count > 20:
         raise CheckoutError(400, "Limit the test cart to 20 items.")
     return {"lines": lines, "total": total, "currency": "usd", "count": count, "mode": "test_only"}
@@ -248,7 +259,8 @@ class Checkout:
                   "adaptive_pricing": {"enabled": False},
                   "automatic_tax": {"enabled": False},
                   "metadata": {"sc_mode": MARKER, "sc_access": digest(token),
-                               "sc_total": str(quote["total"]), "sc_attempt": attempt},
+                               "sc_total": str(quote["total"]), "sc_attempt": attempt,
+                               "sc_price_version": PRICE_VERSION},
                   "line_items": []}
         if shipping_form:
             from shipping_checkout import form_fields, FORM_MARKER
@@ -292,7 +304,7 @@ class Checkout:
         try:
             lines = [json.loads(metadata[key]) for key in sorted(metadata)
                      if re.fullmatch(r"sc_line_[0-9]", key)]
-            return cart_quote(lines)["total"] == total
+            return cart_quote(lines, session_price_version(session))["total"] == total
         except (ValueError, TypeError, CheckoutError):
             return False
 

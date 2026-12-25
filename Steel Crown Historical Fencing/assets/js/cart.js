@@ -2,7 +2,7 @@
 (() => {
   "use strict";
   const api="https://steel-crown-printful-preview.onrender.com";
-  const prices={"team-jacket":6900,"dad-hat":1950};
+  const prices={"team-jacket":6900,"dad-hat":2700};
   const titles={"team-jacket":"Team Jacket","dad-hat":"Dad Hat"};
   const base="/shop/";
   // The checkout document has its own CSP. Never load it as an instant

@@ -5,7 +5,7 @@ import json
 import unittest
 import time
 from unittest.mock import Mock, patch
-from checkout import Checkout, CheckoutError, StripeTest, cart_quote, MARKER
+from checkout import Checkout, CheckoutError, StripeTest, cart_quote, MARKER, PRICE_VERSION
 from server import application_factory
 
 TOKEN = "a"*64
@@ -37,7 +37,7 @@ class FakeStripe:
         if path=="/v1/checkout/sessions":
             self.session={"id":SID,"livemode":self.live,"status":"open","currency":"usd",
                           "payment_status":"unpaid","client_secret":SID+"_secret_test",
-                          "amount_total":10800,"amount_subtotal":10800,
+                          "amount_total":12300,"amount_subtotal":12300,
                           "metadata":dict(fields["metadata"])}
         elif method=="POST":
             self.session["metadata"].update(fields["metadata"])
@@ -57,11 +57,24 @@ class CheckoutTests(unittest.TestCase):
         sig=hmac.new(self.stripe.webhook.encode(),str(t).encode()+b"."+raw,hashlib.sha256).hexdigest()
         return raw,f"t={t},v1={sig}"
     def test_server_prices(self):
-        self.assertEqual(cart_quote([JACKET,HAT])["total"],10800)
+        self.assertEqual(cart_quote([JACKET,HAT])["total"],12300)
         for bad in [{**HAT,"price":1},{**HAT,"quantity":True},{**HAT,"quantity":6},{**HAT,"color":"red"},
                     {**JACKET,"name":"<script>"},{**JACKET,"preview_id":""}]:
             with self.assertRaises(CheckoutError):cart_quote([bad])
         with self.assertRaises(CheckoutError):cart_quote([HAT,HAT])
+    def test_legacy_receipt_keeps_old_price(self):
+        self.create()
+        session=self.stripe.session
+        self.assertEqual(session["metadata"]["sc_price_version"], PRICE_VERSION)
+        self.assertTrue(self.checkout.check_amount(session))
+        del session["metadata"]["sc_price_version"]
+        session.update(amount_total=10800,amount_subtotal=10800)
+        session["metadata"]["sc_total"]="10800"
+        self.assertTrue(self.checkout.check_amount(session))
+        session["metadata"]["sc_price_version"]=PRICE_VERSION
+        self.assertFalse(self.checkout.check_amount(session))
+        session["metadata"]["sc_price_version"]="unknown"
+        self.assertFalse(self.checkout.check_amount(session))
     def test_creation_and_idempotency(self):
         result=self.create()
         self.assertEqual(result["session_id"],SID)
@@ -165,7 +178,7 @@ class CheckoutTests(unittest.TestCase):
             return status[0],json.loads(response)
         self.assertTrue(post("https://evil.test","/api/cart/quote",{"items":[HAT]})[0].startswith("403"))
         code,body=post(ORIGIN,"/api/cart/quote",{"items":[HAT]})
-        self.assertTrue(code.startswith("200"));self.assertEqual(body["total"],3900)
+        self.assertTrue(code.startswith("200"));self.assertEqual(body["total"],5400)
         self.stripe.ready=False
         self.assertTrue(post(ORIGIN,"/api/checkout/session",self.request)[0].startswith("503"))
 

@@ -152,9 +152,9 @@ class ShippingQuotes:
         return {"estimate_only": True, "currency": "usd", "merchandise_total": quote["total"],
                 "rates": [{k: v for k, v in rate.items() if k != "id"} for rate in rates]}
 
-    def full_quote(self, lines, address):
+    def full_quote(self, lines, address, price_version=None):
         """Use the complete address for the actual shipping charge."""
-        quote = cart_quote(lines)
+        quote = cart_quote(lines) if price_version is None else cart_quote(lines, price_version)
         recipient = full_destination(address)
         rates = self.rates_for(quote, recipient)
         if not self.cost_shipping:
