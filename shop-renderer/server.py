@@ -102,7 +102,7 @@ def printful(method, path, body=None):
         # Never forward the credential to a redirect target.
         req.add_unredirected_header("Authorization", "Bearer " + token)
     try:
-        with urlopen(req, timeout=25) as res:
+        with urlopen(req, timeout=8 if estimate or path == "/shipping/rates" else 25) as res:
             payload = json.loads(res.read(4 * 1024 * 1024))
         if payload.get("code") != 200:
             LOG.warning("Printful %s %s returned an unexpected response code", method, operation)
