@@ -31,6 +31,7 @@ from sandbox_drafts import SandboxDrafts
 
 PATH = "/owner/orders"
 ARTWORK_PATH = "/owner/artwork"
+LIVE_READINESS_PATH = "/owner/live-readiness"
 ORIGIN = "https://steel-crown-printful-preview.onrender.com"
 USERS = {"chris": "SHOP_OWNER_CHRIS_PASSWORD", "jennifer": "SHOP_OWNER_JENNIFER_PASSWORD"}
 # Sandbox only; require stronger authentication before accepting live orders.
@@ -114,6 +115,7 @@ class OwnerReview:
     def __init__(self, checkout, renderer, env=None, clock=time.time, sandbox_drafts=None):
         env = os.environ if env is None else env
         self.checkout, self.renderer, self.clock = checkout, renderer, clock
+        self.env = env
         self.sandbox_directory = env.get("SHOP_SANDBOX_LEDGER_DIR", "")
         self.sandbox_drafts = sandbox_drafts
         self.passwords = {user: env.get(key, "") for user, key in USERS.items()}
@@ -467,7 +469,54 @@ class OwnerReview:
         msg = '<p role="status" class="notice">' + esc(NOTICES[notice]) + '</p>' if notice in NOTICES else ""
         return document("Order review", f'<header class="top"><div><p class="brand">STEEL CROWN</p><h1>Order review</h1></div><p>Signed in as {esc(user.capitalize())}</p></header>'
                         '<p class="banner"><strong>Sandbox only.</strong> Standard orders are processed automatically after verified test payment. Only exceptions need attention. No Printful orders, shipments or customer emails are sent.</p>'
-                        f'<nav><a href="{ARTWORK_PATH}">Jacket artwork</a></nav><p>Verified Stripe shipping checkouts · newest first</p>' + msg + cards + pagination)
+                        f'<nav><a href="{ARTWORK_PATH}">Jacket artwork</a> <a href="{LIVE_READINESS_PATH}">Live store readiness</a></nav><p>Verified Stripe shipping checkouts · newest first</p>' + msg + cards + pagination)
+
+    def live_readiness_page(self, user):
+        """Read-only configuration summary; never present configuration as approval."""
+        from production_runtime import approved_manifest
+        from production_preflight import ProductionHold
+        env = self.env
+        flags = ("SHOP_LIVE_CHECKOUT", "SHOP_LIVE_WEBHOOK",
+                 "SHOP_LIVE_PAYMENT_VERIFICATION", "SHOP_LIVE_FULFILLMENT")
+        stripe_keys = (
+            ("Restricted Stripe secret", "STRIPE_LIVE_SECRET_KEY", r"rk_live_[A-Za-z0-9_]{16,}"),
+            ("Stripe publishable key", "STRIPE_LIVE_PUBLISHABLE_KEY", r"pk_live_[A-Za-z0-9_]{16,}"),
+            ("Stripe account", "STRIPE_LIVE_ACCOUNT_ID", r"acct_[A-Za-z0-9]+"),
+            ("Hat price", "STRIPE_LIVE_HAT_PRICE_ID", r"price_[A-Za-z0-9]+"),
+            ("Hat tax classification", "STRIPE_LIVE_HAT_TAX_CODE", r"txcd_[0-9]{8}"),
+            ("Webhook signing secret", "STRIPE_LIVE_WEBHOOK_SECRET", r"whsec_[A-Za-z0-9_]{12,}"),
+            ("Order signing secret", "SHOP_LIVE_PLAN_SECRET", r"[a-f0-9]{64}"),
+        )
+        def row(label, present):
+            return f'<li>{esc(label)} — <strong>{"Configured" if present else "Missing or invalid"}</strong></li>'
+        stripe_rows = "".join(row(label, re.fullmatch(pattern, env.get(key, "")) is not None)
+                              for label, key, pattern in stripe_keys)
+        token = env.get("PRINTFUL_PRODUCTION_TOKEN", "")
+        isolated = len(token) >= 20 and token not in {env.get("PRINTFUL_TOKEN"), env.get("PRINTFUL_ESTIMATE_TOKEN")}
+        printful_rows = row("Separate production token", isolated) + row(
+            "Production store", re.fullmatch(r"[1-9][0-9]{0,14}", env.get("PRINTFUL_PRODUCTION_STORE_ID", "")) is not None)
+        try:
+            colors = approved_manifest(env)
+            manifest = ", ".join(sorted(colors))
+        except ProductionHold:
+            manifest = "None configured"
+        disk = env.get("SHOP_LIVE_LEDGER_DIR", "")
+        disk_ok = bool(disk and os.path.isdir(disk)
+                       and os.path.ismount(os.path.dirname(os.path.realpath(disk))))
+        flag_rows = "".join(f'<li>{esc(flag.removeprefix("SHOP_LIVE_").replace("_", " ").title())} — <strong>{"Enabled" if env.get(flag) == "enabled" else "Off"}</strong></li>'
+                            for flag in flags)
+        return document("Live store readiness",
+            f'<header class="top"><div><p class="brand">STEEL CROWN</p><h1>Live store readiness</h1></div><p>Signed in as {esc(user.capitalize())}</p></header>'
+            '<p class="banner"><strong>Read-only configuration check.</strong> This page cannot enable checkout, authorize payments or submit Printful orders. Configured values have not been verified by this page.</p>'
+            f'<article><h2>Stripe configuration</h2><ul>{stripe_rows}</ul><p>Verify the live account, active sales tax registration, product price and restricted key permissions before the pilot.</p></article>'
+            f'<article><h2>Printful and storage</h2><ul>{printful_rows}{row("Mounted production ledger directory", disk_ok)}</ul>'
+            f'<p>Physical sample manifest: <strong>{esc(manifest)}</strong>. Only a physically inspected, matching sample may be approved.</p></article>'
+            f'<article><h2>Live release switches</h2><ul>{flag_rows}</ul><p>The public shop remains sandbox-only. No switch can be changed here.</p></article>'
+            '<article><h2>Before opening orders</h2><ol><li>Verify restricted production credentials and an active webhook.</li>'
+            '<li>Inspect the hat samples and approve their exact designs.</li><li>Complete the private live checkout pilot and verify tax, actual shipping, payment, cost and fulfillment.</li>'
+            '<li>Verify customer notifications, policies and exception monitoring before public release.</li></ol>'
+            '<p>Personalized jackets remain blocked until production artwork and a physical sample are approved.</p></article>'
+            f'<nav><a href="{PATH}">Return to orders</a></nav>')
 
     def artwork_page(self, user):
         verified = self.renderer.artwork_store.read() is not None
@@ -531,6 +580,10 @@ class OwnerReview:
         try:
             user = self.authenticate(environ.get("HTTP_AUTHORIZATION"))
             method = environ.get("REQUEST_METHOD")
+            if environ.get("PATH_INFO") == LIVE_READINESS_PATH:
+                if method != "GET":
+                    raise CheckoutError(404, "Not found.")
+                return respond(200, self.live_readiness_page(user))
             if environ.get("PATH_INFO") == ARTWORK_PATH:
                 if method == "GET":
                     return respond(200, self.artwork_page(user))
