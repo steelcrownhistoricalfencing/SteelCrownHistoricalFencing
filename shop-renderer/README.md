@@ -342,3 +342,41 @@ References: https://developers.printful.com/docs/#tag/Orders-API,
 https://docs.stripe.com/api/balance_transactions/object,
 https://docs.stripe.com/api/charges/object, https://docs.stripe.com/tax,
 https://www.ncdor.gov/taxes-forms/sales-and-use-tax/sales-and-use-tax-registration.
+
+#### Isolated live Printful adapter
+
+`production_orders.py` is the private production transport and standard-hat
+worker, deliberately NOT imported by `server.py` or exposed as an HTTP
+route. Tests use synthetic provider responses, not actual Printful order
+writes. The transport requires a dedicated store-scoped production token,
+store ID, and explicit `SHOP_LIVE_FULFILLMENT=enabled` release value; it
+rejects reuse of the existing render or estimate token. Keep the flag absent
+during testing. A separate mounted `production-orders` directory and a
+dedicated ledger HMAC key are required for the future live worker. Never
+migrate sandbox claims or receipts into it.
+
+A live signed-checkout verifier must supply the immutable paid order and
+fresh expanded Stripe Session with exact approved price, signed shipping
+method/amount and valid address. Complete, verify and connect that live
+checkout producer, signature-verified event handler, tax configuration and
+durable worker scheduling before releasing the adapter. The standard hat
+path requires explicit approved per-color sync ID, catalog ID and exact
+processed Printful file/embroidery-options fingerprint from physical sample
+review. No artwork is approved by deploying this code. Jackets, even without
+a personalized name, cannot enter this first production path.
+
+The worker does a read-only exact-item cost estimate and payment
+reconciliation before claiming a draft, creates with confirmation and
+update-existing both disabled, independently retrieves the order, compares
+store/reference/recipient/shipping/quantities, and checks the exact artwork
+and stock flags. It refreshes the payment/mapping and final provider order
+cost before acquiring a separate confirmation claim. Only a matching fresh
+draft with positive contribution can be confirmed. A provider 404 must be
+explicitly recognized as order absence; unrecognized errors are not absence.
+Timeouts or unexpected provider states stay in review rather than retrying
+writes. Reconciled submitted orders are not submitted again. No Stripe
+refunds, customer notifications, or real Printful calls are made in tests.
+Live provider response validation, final Tax settings and active jurisdiction
+registrations, fee/tax treatment, working capital, physical sample approval,
+and controlled end-to-end release testing remain required. Do not claim this
+adapter alone is an operational live shop.
