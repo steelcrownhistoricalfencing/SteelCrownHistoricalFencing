@@ -287,3 +287,58 @@ References:
 - https://developers.printful.com/docs/#tag/Shipping-Rate-API
 - https://help.printful.com/hc/en-us/articles/50263327450257-What-are-digitization-and-adjustment-fees-for-embroidery
 - https://stripe.com/pricing
+
+### Confirmation rehearsal and live launch checklist
+
+The sandbox now automatically rehearses a second, separately persisted
+confirmation stage after its draft verification and cost checks. The local
+synthetic confirmation is independently looked up and verified; repeated
+webhooks cannot repeat the confirmation even after a worker restart. An
+ambiguous claimed confirmation that is still a draft stays in reconciliation.
+Failed, missing, unexpectedly submitted or mismatched provider records need
+review. Historical `simulated_v1` drafts remain readable; new complete
+rehearsals are marked `simulated_v2`. All confirmations here are local SQLite
+rows, not Printful orders. Never migrate them to a production ledger.
+
+The future live-only financial preflight (`production_preflight.py`, offline
+and not routed or enabled) checks the expanded Checkout Session, PaymentIntent,
+Charge, and Balance Transaction returned by Stripe. It requires verified
+registration, completed exclusive automatic tax, an undisputed captured card
+payment, matching shipping, actual Stripe fee, and positive contribution after
+customer tax and full Printful cost. It rejects missing fee data; the
+illustrative sandbox fee is not a substitute. It does not authorize any write.
+Actual Stripe Tax charges, chargebacks, price changes, refunds, and general
+overhead can still affect profit.
+
+Before switching even standard products to production:
+
+1. Owner confirms state sales tax registration and applicable jurisdictions.
+   Configure live Stripe Tax accordingly; test tax collection, zero-tax
+   jurisdictions, shipping tax, and reporting. Verify tax remittance and
+   Printful resale certificate treatment as applicable.
+2. Owner verifies live Stripe business/account onboarding, payout and
+   Printful funding/billing method. Provision separately scoped live secrets,
+   product prices and signed webhook destination via Render. Do not copy
+   test identifiers or use a broad estimate token for writes.
+3. Independently verify synced hat variants, correct embroidery file, stock,
+   per-order final shipping and fees; check and approve a physical sample.
+   Use exact original print panels, size-specific print specs, name geometry
+   and a physical sample before enabling personalized jackets. Keep jacket
+   fulfillment blocked independently; no mockup image is a print file.
+4. Implement and verify a separate real provider adapter and production
+   ledger, with isolated live configuration, strict signed-event and
+   session/charge reconciliation, one write per creation/confirmation claim,
+   fresh provider GET checks, cost hold and kill switch. Recheck actual fees
+   and the final draft's exact cost; preserve enough working capital for
+   Stripe payout delays. Never confirm when the first write is ambiguous.
+5. Confirm customer-facing shipping, returns, privacy and support terms;
+   test tracking emails without contacting customers. Rehearse a complete
+   live low-risk owner purchase and shipping separately, with explicit
+   owner approval before spending money or releasing fulfillment. Only
+   then enable automated standard orders and monitor first transactions.
+   Keep a manual exception queue, not a mandatory approval for every order.
+
+References: https://developers.printful.com/docs/#tag/Orders-API,
+https://docs.stripe.com/api/balance_transactions/object,
+https://docs.stripe.com/api/charges/object, https://docs.stripe.com/tax,
+https://www.ncdor.gov/taxes-forms/sales-and-use-tax/sales-and-use-tax-registration.
