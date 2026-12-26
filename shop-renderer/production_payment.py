@@ -166,6 +166,7 @@ def verify_paid_plan(session, line_items, price, *, secret, expected_price, expe
                 and details["amount_tax"] == item_tax + shipping_cost["amount_tax"]
                 and session["amount_total"] == quote["total"] + shipping + details["amount_tax"],
                 "Live tax and shipping amounts do not reconcile.")
+        require(address["state"] != "NC" or item_tax > 0, "North Carolina hat sales tax is missing.")
         return VerifiedPlan(session, lines, meta["sc_live_shipping"], shipping)
     except ProductionHold:
         raise
@@ -206,9 +207,9 @@ class ProductionStripeReader:
         self._enabled()
         return verify_event(raw, signature, self.webhook, self.account)
 
-    def verified_plan(self, sid):
+    def verified_catalog(self):
+        """Verify the release account, registration and exact live catalog before checkout."""
         self._enabled()
-        require(matches(LIVE_SESSION, sid), "Sandbox or invalid session.")
         try:
             api = self.client.v1
             account = api.accounts.retrieve_current().to_dict()
@@ -223,6 +224,25 @@ class ProductionStripeReader:
                     and any(reg["country"] == "US" and reg["country_options"]["us"]["state"] == "NC"
                             for reg in regs["data"]), "Active North Carolina tax registration not verified.")
             price = api.prices.retrieve(self.hat_price, {"expand": ["product"]}).to_dict()
+            require(price["id"] == self.hat_price and price["livemode"] is True
+                    and price["active"] is True and price["type"] == "one_time"
+                    and price["currency"] == "usd" and price["unit_amount"] == PRICES["dad-hat"]
+                    and price["tax_behavior"] == "exclusive" and price.get("custom_unit_amount") is None)
+            product = price["product"]
+            require(product["object"] == "product" and product["livemode"] is True
+                    and product["active"] is True and product["tax_code"] == self.hat_tax)
+            return price
+        except ProductionHold:
+            raise
+        except (stripe_sdk.StripeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+            hold("Live Stripe catalog or tax verification unavailable.")
+
+    def verified_plan(self, sid):
+        self._enabled()
+        require(matches(LIVE_SESSION, sid), "Sandbox or invalid session.")
+        try:
+            price = self.verified_catalog()
+            api = self.client.v1
             session = api.checkout.sessions.retrieve(sid, {"expand": [
                 "payment_intent.latest_charge.balance_transaction"]}).to_dict()
             require(session["id"] == sid)

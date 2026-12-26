@@ -1,6 +1,6 @@
 # Steel Crown Printful rendering and Stripe checkout (test only)
 
-This service creates mockup tasks and Stripe sandbox Checkout Sessions only. It cannot accept live payments, create Printful orders, or initiate fulfillment. The static storefront submits a size and optional uppercase surname. Each job has a random capability ID, expires after 30 minutes, and is stored only in memory. The service allows two actual Printful task creations per minute globally, deduplicates requests, and polls no more often than every 12 seconds.
+By default this service creates mockup tasks and Stripe sandbox Checkout Sessions only. The live fulfillment runtime is disabled unless explicitly configured and released. The public checkout remains sandbox-only. The static storefront submits a size and optional uppercase surname. Each job has a random capability ID, expires after 30 minutes, and is stored only in memory. The service allows two actual Printful task creations per minute globally, deduplicates requests, and polls no more often than every 12 seconds.
 
 ## Deployment
 
@@ -346,8 +346,7 @@ https://www.ncdor.gov/taxes-forms/sales-and-use-tax/sales-and-use-tax-registrati
 #### Isolated live Printful adapter
 
 `production_orders.py` is the private production transport and standard-hat
-worker, deliberately NOT imported by `server.py` or exposed as an HTTP
-route. Tests use synthetic provider responses, not actual Printful order
+worker, reached only through the explicitly gated production runtime, never the sandbox checkout. Tests use synthetic provider responses, not actual Printful order
 writes. The transport requires a dedicated store-scoped production token,
 store ID, and explicit `SHOP_LIVE_FULFILLMENT=enabled` release value; it
 rejects reuse of the existing render or estimate token. Keep the flag absent
@@ -412,3 +411,45 @@ quote/signature flow before allowing payment; never expose a payable session
 with a placeholder shipping rate. Configure live webhooks and durable job
 dispatch/retry before release, and handle failed payment, refund and
 dispute exceptions. No production flag is enabled by this code.
+
+#### Live hat checkout and durable webhook staging
+
+The production runtime is gated separately from the public sandbox. The public
+shop still cannot accept live payments. Keep all `SHOP_LIVE_*` release flags
+unset until the controlled owner pilot passes; no secrets or approval
+fingerprints belong in this public repository.
+
+The private `ProductionCheckout` producer checks the live account, product,
+tax registration, physical-sample manifest, availability, exact shipping
+and current cost before creating an Elements Checkout Session. It requires
+server-only shipping updates, sets the entire address and signed immutable
+cart on Stripe, verifies Stripe's tax/shipping totals, and returns no client
+secret on failure. The Elements frontend is not yet connected and the
+provider's live response contract has not been exercised. The existing
+sandbox form's zero-shipping placeholder must never be used in the live flow.
+
+The inactive webhook path is
+`/api/production/stripe/webhook`. It verifies the Stripe signature, ignores
+other flows, acknowledges only after SQLite durably records the session, and
+reconciles each job using the idempotent production worker. The Gunicorn
+post-worker initialization hook resumes outstanding work after restart on a
+mounted private disk. The queue has bounded retries; uncertain provider
+writes are terminal reconciliation exceptions, never blind retries.
+This route returns 503 until release and prerequisites are configured.
+
+Production configuration: separate restricted live Stripe credentials, live
+Hats price and tax code, webhook signing secret, dedicated HMAC key, dedicated
+Printful production store/token; `SHOP_LIVE_LEDGER_DIR=/var/data/production-orders`;
+`SHOP_LIVE_APPROVED_HATS` containing only the physically approved color mappings
+and exact design signatures. Keep live release gates off:
+`SHOP_LIVE_WEBHOOK`, `SHOP_LIVE_PAYMENT_VERIFICATION`,
+`SHOP_LIVE_FULFILLMENT`, and `SHOP_LIVE_CHECKOUT`. The existing test service
+remains operational independently.
+
+Remaining release gates: complete NC tax registration and verify Stripe live
+credentials and payment/payout capability; approve the physical hat sample(s);
+connect a server-only shipping Elements frontend and owner pilot; surface live
+queue exceptions for owner resolution; verify real provider response contracts,
+working capital, tax/fee coverage, order confirmation/tracking and customer
+policies; perform one separately authorized controlled real order before public
+launch. No jacket production file or physical sample is approved by this change.
