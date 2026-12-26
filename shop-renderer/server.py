@@ -22,8 +22,10 @@ from shipping_checkout import update_quote
 from owner_review import OwnerReview, PATH as OWNER_PATH, ARTWORK_PATH
 from artwork_store import ArtworkStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
+from production_runtime import ProductionRuntime
 
 LOG = logging.getLogger("gunicorn.error")
+LIVE_RUNTIME = ProductionRuntime()
 
 SIZES = ("XS", "S", "M", "L", "XL", "2XL", "3XL")
 TEMPLATE_ID = 112524645
@@ -589,11 +591,12 @@ class Renderer:
             return (job.get("status") == "completed" and job.get("design") == (size,name)
                     and job.get("revision") == TEMPLATE_REVISION)
 
-def application_factory(renderer=None, checkout=None, shipping=None, owner=None):
+def application_factory(renderer=None, checkout=None, shipping=None, owner=None, production=None):
     renderer = renderer or Renderer()
     checkout = checkout or Checkout(renderer)
     shipping = shipping or ShippingQuotes(renderer)
     owner = owner or OwnerReview(checkout, renderer)
+    production = production or ProductionRuntime()
     checkout.automatic_review = owner.auto_process
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
@@ -617,6 +620,13 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None)
         try:
             if method == "GET" and path == "/healthz":
                 return send(200,{"status":"ok"})
+            if method == "POST" and path == "/api/production/stripe/webhook":
+                length = int(environ.get("CONTENT_LENGTH") or 0)
+                if not 0 < length <= 256 * 1024 or "application/json" not in environ.get("CONTENT_TYPE",""):
+                    return send(400,{"error":"Invalid live webhook."})
+                code, data = production.webhook(environ["wsgi.input"].read(length),
+                                                environ.get("HTTP_STRIPE_SIGNATURE",""))
+                return send(code,data)
             if method == "GET" and path == "/api/config":
                 return send(200,{"connected":renderer.available(),
                                  "personalized_sizes":personalized_sizes(),
@@ -676,4 +686,4 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None)
             return send(400,{"error":"Invalid request or incomplete jacket configuration."})
     return application
 
-app = application_factory()
+app = application_factory(production=LIVE_RUNTIME)
