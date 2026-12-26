@@ -7,7 +7,7 @@ import time
 from collections import deque
 from decimal import Decimal
 from checkout import CheckoutError, cart_quote, COLORS
-from cost_review import cents
+from cost_review import cents, card_fee_estimate
 
 HAT_EXTERNAL_ID = "6b2967b4a1dbf2"
 # Verified in the Steel Crown Store published product's variant list.
@@ -104,7 +104,12 @@ def printful_order_items(lines, renderer):
 class ShippingQuotes:
     def __init__(self, renderer, clock=time.monotonic, cost_shipping=None):
         self.renderer, self.clock = renderer, clock
-        self.cost_shipping = bool(os.environ.get("PRINTFUL_ESTIMATE_TOKEN")) if cost_shipping is None else cost_shipping
+        # Shipping-aware checkout must fail closed even if the estimate
+        # credential is removed. The fallback is only for estimate-only tests
+        # or deployments with shipping checkout disabled.
+        self.cost_shipping = (
+            bool(os.environ.get("PRINTFUL_ESTIMATE_TOKEN")) or os.environ.get("STRIPE_TEST_SHIPPING_FORM") == "1"
+        ) if cost_shipping is None else cost_shipping
         self.lock, self.starts = threading.Lock(), deque()
         self.hat_cache, self.hat_time = {}, 0
 
@@ -178,7 +183,13 @@ class ShippingQuotes:
                 raise ValueError("Unexpected shipping")
         except Exception:
             raise CheckoutError(502, "Printful could not verify the final shipping cost. Please try again.") from None
-        return [{**rate, "amount": amount, "estimated_total": quote["total"] + amount}]
+        collected = quote["total"] + amount
+        # Include estimated Printful tax/digitization and the illustrative
+        # domestic card fee. Never increase shipping to hide product losses.
+        # A nonpositive margin needs a pricing review, not a payment.
+        if collected - total - card_fee_estimate(collected) <= 0:
+            raise CheckoutError(409, "Checkout is temporarily unavailable for this cart. Please contact Steel Crown.")
+        return [{**rate, "amount": amount, "estimated_total": collected}]
 
     def rates_for(self, quote, recipient):
         self.reserve()

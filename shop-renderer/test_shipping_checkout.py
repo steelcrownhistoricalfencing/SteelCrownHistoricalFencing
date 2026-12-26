@@ -116,6 +116,34 @@ class ShippingFormTests(unittest.TestCase):
         self.assertEqual(draft_review(self.stripe.session,self.stripe.webhook,self.renderer)["state"],
                          "blocked_jacket_production_art")
 
+    def test_checkout_blocks_unprofitable_cost_and_card_fee(self):
+        self.shipping.cost_shipping = True
+        original = self.renderer.remote
+        self.renderer.review_template = lambda: (112524645,{"M":10879})
+        costs = {"currency":"USD","shipping":8.25,"total":130.00}
+        def remote(method,path,body=None):
+            if path == "/orders/estimate-costs":
+                return {"costs": costs}
+            result = original(method,path,body)
+            if path.startswith("/store/products/"):
+                for i,v in enumerate(result["sync_variants"]):
+                    v["id"] = 888+i
+            return result
+        self.renderer.remote = remote
+        # $131.25 collected, $130 cost, ~$4.11 card fee.
+        with self.assertRaisesRegex(CheckoutError,"temporarily unavailable"):
+            self.quote()
+        self.assertNotIn("sc_shipping_hash",self.stripe.session["metadata"])
+        self.assertEqual(self.stripe.session["total_details"]["amount_shipping"],0)
+        self.paid()
+        self.assertFalse(verify_form(self.stripe.session,self.stripe.webhook,paid=True))
+        self.stripe.session.update(status="open",payment_status="unpaid")
+        costs["total"] = 126.00
+        self.assertEqual(self.quote()["total"],13125)
+    def test_shipping_form_requires_cost_estimate_even_without_dedicated_token(self):
+        from unittest.mock import patch
+        with patch.dict("os.environ", {"STRIPE_TEST_SHIPPING_FORM":"1","PRINTFUL_ESTIMATE_TOKEN":""}):
+            self.assertTrue(ShippingQuotes(self.renderer).cost_shipping)
     def test_missing_cost_or_wrong_currency_blocks_reconciled_checkout(self):
         self.shipping.cost_shipping = True
         original = self.renderer.remote
