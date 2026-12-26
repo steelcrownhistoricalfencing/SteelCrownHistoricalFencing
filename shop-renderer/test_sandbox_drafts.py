@@ -67,7 +67,8 @@ class DurableSandboxTests(unittest.TestCase):
         checkout.webhook(*signed_review_event())
         meta = stripe.sessions[SID]["metadata"]
         self.assertEqual(meta["sc_review_state"],"auto_ready")
-        self.assertEqual(meta["sc_review_ledger"],"simulated_v1")
+        self.assertEqual(meta["sc_review_ledger"],"simulated_v2")
+        self.assertTrue(self.drafts.confirmation_verified(meta["sc_draft_ref"],meta["sc_review_hash"]))
         self.assertTrue(self.drafts.verified(meta["sc_draft_ref"],meta["sc_review_hash"]))
         self.assertEqual(self.count(),1)
         reopened = OwnerReview(checkout,renderer,OWNER,sandbox_drafts=SandboxDrafts(self.path))
