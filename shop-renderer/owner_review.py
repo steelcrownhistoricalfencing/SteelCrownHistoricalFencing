@@ -136,12 +136,15 @@ class OwnerReview:
 
     def durable_status(self, session, state):
         meta = session.get("metadata") or {}
-        if state != "auto_ready" or meta.get("sc_review_ledger") != "simulated_v1":
+        if state != "auto_ready" or meta.get("sc_review_ledger") not in {"simulated_v1","simulated_v2"}:
             return None
         try:
             drafts = self.local_drafts()
-            if drafts and drafts.verified(meta["sc_draft_ref"],meta["sc_review_hash"]):
-                return "verified"
+            if drafts:
+                verify = (drafts.confirmation_verified if meta.get("sc_review_ledger") == "simulated_v2"
+                          else drafts.verified)
+                if verify(meta["sc_draft_ref"],meta["sc_review_hash"]):
+                    return "verified"
         except (LedgerError, LookupUnavailable, OSError, sqlite3.Error):
             pass
         return "missing"
@@ -258,7 +261,12 @@ class OwnerReview:
                     drafts = self.local_drafts()
                     record = drafts.process(meta["sc_draft_ref"],fingerprint)
                     if record.state == "draft_verified" and drafts.verified(meta["sc_draft_ref"],fingerprint):
-                        fields["sc_review_ledger"] = "simulated_v1"
+                        confirmation = drafts.process_confirmation(meta["sc_draft_ref"],fingerprint,record.provider_id)
+                        if (confirmation.state == "submitted_verified" and
+                                drafts.confirmation_verified(meta["sc_draft_ref"],fingerprint)):
+                            fields["sc_review_ledger"] = "simulated_v2"
+                        else:
+                            reason = "storage" if confirmation.state == "queued" else "reconciliation"
                     else:
                         reason = "storage" if record.state == "queued" else "reconciliation"
                 except LedgerError:
@@ -382,6 +390,8 @@ class OwnerReview:
                       "automatically in sandbox; no order was sent and no shipment has occurred.")
             if durable == "verified":
                 detail += " Local sandbox draft verified on persistent storage; duplicate creation is blocked."
+                if meta.get("sc_review_ledger") == "simulated_v2":
+                    detail += " Simulated submission independently verified; duplicate confirmation is blocked."
             elif durable == "missing":
                 detail = ("The payment was recorded, but the local sandbox draft could not be reverified. "
                           "Investigate storage before proceeding; no draft will be recreated automatically.")
@@ -391,8 +401,8 @@ class OwnerReview:
                           "or shipping could not be covered and verified. Retry only after resolving the cost exception. "
                           "No draft or order was sent.")
             elif meta.get("sc_review_auto_error") in {"storage","reconciliation"}:
-                detail = ("The local sandbox draft needs reconciliation. Retry only after checking persistent storage; "
-                          "an ambiguous creation will not be repeated. No order was sent.")
+                detail = ("The local sandbox draft or submission needs reconciliation. Retry only after checking persistent storage; "
+                          "an ambiguous creation or confirmation will not be repeated. No order was sent.")
             else:
                 detail = ("The product mapping or provider response needs attention. Check the saved Printful product "
                           "or template, then retry. No order was sent.")
