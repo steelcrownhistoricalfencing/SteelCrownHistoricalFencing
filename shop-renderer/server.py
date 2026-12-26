@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 from checkout import Checkout, CheckoutError
 from shipping import ShippingQuotes
 from shipping_checkout import update_quote
-from owner_review import OwnerReview, PATH as OWNER_PATH, ARTWORK_PATH
+from owner_review import OwnerReview, PATH as OWNER_PATH, ARTWORK_PATH, LIVE_READINESS_PATH
 from artwork_store import ArtworkStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 from production_runtime import ProductionRuntime
@@ -602,7 +602,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
         path = environ.get("PATH_INFO","")
-        if path in {OWNER_PATH, ARTWORK_PATH}:
+        if path in {OWNER_PATH, ARTWORK_PATH, LIVE_READINESS_PATH}:
             return owner.handle(environ, start_response)
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options","nosniff"),
                    ("Referrer-Policy","no-referrer")]
