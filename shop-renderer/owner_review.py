@@ -21,7 +21,7 @@ from email import policy
 from email.parser import BytesParser
 from urllib.parse import parse_qs, urlencode
 
-from checkout import CheckoutError, MARKER, SESSION, digest, valid_token
+from checkout import CheckoutError, MARKER, SESSION, digest, valid_token, session_price_version
 from fulfillment import draft_review
 from cost_review import estimate, read_cost, needs_attention
 from shipping_checkout import is_form, lines_from, verify_form
@@ -241,6 +241,15 @@ class OwnerReview:
             # production approval; no draft or confirmation request is sent.
             fields.update(estimate(session, request, self.renderer.remote,
                                    self.checkout.stripe.webhook, stamp))
+            # New price schedules must cover provider costs and estimated card
+            # fees at the second, post-payment check too. Keep historical v1
+            # simulation receipts compatible; they never send actual orders.
+            # The provider quote can change between checkout and processing.
+            if session_price_version(session) != "v1":
+                checked = {**session, "metadata": {**meta, **fields}}
+                if needs_attention(read_cost(checked, self.checkout.stripe.webhook)):
+                    fields.update(sc_review_state="auto_error", sc_review_auto_error="cost")
+                    return self.write_review(session, fields, "auto_error")
             # This adapter stores LOCAL SYNTHETIC receipts only. No Printful
             # draft transport is wired, even if a cost estimate is positive.
             if self.sandbox_directory or self.sandbox_drafts is not None:
@@ -297,6 +306,8 @@ class OwnerReview:
         with self.lock:
             session = self.checkout.verified(sid)
             state = verified_state(session, self.checkout.stripe.webhook)
+            if session_price_version(session) != "v1" and action in {"prepare", "approve", "ship"}:
+                raise CheckoutError(409, "Use automated sandbox processing so costs are checked first.")
             if state == target:
                 return target  # double-click or retried request
             if state not in allowed:
@@ -343,7 +354,7 @@ class OwnerReview:
         totals = session["total_details"]
         meta = session["metadata"]
         cost_html = ""
-        if state == "auto_ready":
+        if state == "auto_ready" or (state == "auto_error" and meta.get("sc_review_auto_error") == "cost"):
             cost = read_cost(session, self.checkout.stripe.webhook)
             if cost["state"] in {"positive", "shipping_mismatch", "no_margin"}:
                 warnings = []
@@ -375,7 +386,11 @@ class OwnerReview:
                 detail = ("The payment was recorded, but the local sandbox draft could not be reverified. "
                           "Investigate storage before proceeding; no draft will be recreated automatically.")
         elif state == "auto_error":
-            if meta.get("sc_review_auto_error") in {"storage","reconciliation"}:
+            if meta.get("sc_review_auto_error") == "cost":
+                detail = ("Fulfillment simulation stopped because the latest estimated costs, card fee, "
+                          "or shipping could not be covered and verified. Retry only after resolving the cost exception. "
+                          "No draft or order was sent.")
+            elif meta.get("sc_review_auto_error") in {"storage","reconciliation"}:
                 detail = ("The local sandbox draft needs reconciliation. Retry only after checking persistent storage; "
                           "an ambiguous creation will not be repeated. No order was sent.")
             else:

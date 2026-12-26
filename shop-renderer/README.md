@@ -259,8 +259,8 @@ An embroidery digitization charge may be one-time per unique design and
 embroidery type; never assume it has already been paid unless Printful's
 fresh estimate confirms that. Keep real payment and fulfillment disabled.
 
-With the dedicated estimate credential configured, the full-address
-checkout now uses the chosen shipping method from the rate endpoint and
+For shipping-aware test checkout, even if the dedicated estimate credential
+is missing, the full-address checkout requires the exact-item cost lookup. It uses the chosen shipping method from the rate endpoint and
 reconciles its shipping amount with the read-only exact-item order-cost
 endpoint before updating Stripe. The cart ZIP-level estimate remains
 provisional. The exact synced/template mapping is shared with the draft
@@ -268,7 +268,15 @@ review. For personalized jackets only the unmodified template is used to
 estimate shipping; subsequent paid review still blocks the complete order
 and no blank jacket can be submitted in place of the named artwork. If
 the cost endpoint fails, the final shipping update fails rather than
-silently accepting a different quote. Both shipping and cost requests use
+silently accepting a different quote. The server refuses to authorize shipping
+if the merchandise plus actual shipping cannot cover the full Printful estimate
+and estimated card fee. It never adds a shipping markup to compensate. A second
+cost check before automatic sandbox processing of new price schedules holds
+unprofitable, unavailable or mismatched estimates for owner attention, before
+creating a local receipt. Historical v1 simulation records remain readable.
+Manual legacy stage transitions cannot bypass the new flow. These are estimates
+only; live production requires actual fees, taxes, and a final reconciliation.
+Both shipping and cost requests use
 shorter upstream timeouts to reduce the risk of exceeding Stripe's
 update window. Check latency and retry on the deployed form before launch.
 No actual Printful order write, new payment, email or shipment is enabled.
