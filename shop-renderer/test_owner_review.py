@@ -27,13 +27,15 @@ KEY = "whsec_fake_owner_test_only"
 SHIPPING = 469
 
 
-def paid_session(sid=SID, items=None):
+def paid_session(sid=SID, items=None, price_version="v1"):
     items = items or [HAT]
-    amount = cart_quote(items, "v1")["total"]
+    amount = cart_quote(items, price_version)["total"]
     meta = {"sc_mode":MARKER, "sc_shipping_mode":FORM_MARKER, "sc_total":str(amount),
             "sc_shipping_cents":str(SHIPPING), "sc_shipping_method":"STANDARD",
             "sc_shipping_hash":address_hash(KEY,sid,ADDRESS), "sc_test_recorded":"1",
             "sc_fulfillment":"sandbox_review_only", "sc_draft_ref":"sc-"+digest(sid)[:24]}
+    if price_version != "v1":
+        meta["sc_price_version"] = price_version
     for i,item in enumerate(items):
         meta["sc_line_"+str(i)] = json.dumps(item)
     return {"id":sid,"livemode":False,"ui_mode":"form","status":"complete","payment_status":"paid",
@@ -311,6 +313,33 @@ class OwnerReviewTests(unittest.TestCase):
             if expected=="shipping_mismatch":self.assertIn("Shipping estimate differs",body)
             elif expected=="no_margin":self.assertIn("-$0.81",body)
             else:self.assertIn("cost has not been verified",body)
+
+    def test_new_order_cost_guard_stops_before_draft_and_can_recover(self):
+        from cost_review import read_cost
+        self.stripe.sessions[SID] = paid_session(price_version="v2")
+        ledger = Mock()
+        self.owner.sandbox_drafts = ledger
+        cases = [
+            {"currency":"USD","shipping":"4.69","total":"31.45"},
+            {"currency":"USD","shipping":"5.09","total":"28.72"},
+            {"currency":"USD","shipping":"4.69","total":"NaN"},
+        ]
+        for costs in cases:
+            self.stripe.sessions[SID] = paid_session(price_version="v2")
+            self.renderer.costs = costs
+            self.checkout.webhook(*signed_review_event())
+            self.assertEqual(verified_state(self.stripe.sessions[SID], KEY), "auto_error")
+            self.assertEqual(self.stripe.sessions[SID]["metadata"]["sc_review_auto_error"], "cost")
+            ledger.process.assert_not_called()
+            self.checkout.webhook(*signed_review_event())
+            _,_,body = self.call(credentials=auth())
+            self.assertIn("Fulfillment simulation stopped", body)
+        self.assertEqual(self.submit("prepare")[0],409)
+        self.owner.sandbox_drafts = None
+        self.renderer.costs = {"currency":"USD","shipping":"4.69","total":"28.72"}
+        self.assertEqual(self.submit("auto")[0],303)
+        self.assertEqual(verified_state(self.stripe.sessions[SID], KEY), "auto_ready")
+        self.assertGreater(read_cost(self.stripe.sessions[SID], KEY)["after_card_fee"], 0)
 
     def test_transport_rejects_all_actual_order_paths(self):
         from server import printful, ApiError
