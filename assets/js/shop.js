@@ -1,0 +1,254 @@
+/* Printful product gallery and test cart. No live orders. */
+(() => {
+  "use strict";
+  const sizes = new Set(["XS","S","M","L","XL","2XL","3XL"]);
+  const quantities = new Set(["1","2","3","4","5"]);
+  const validText = /^\p{L}[\p{L}\p{M} .’'\-]*$/u;
+  const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+
+  // Gallery and enlargement are independent of personalization, so a standard
+  // product (such as a hat) can use the same page presentation without an API.
+  function initGallery(shop) {
+    const gallery=shop.querySelector(".sc-shop-gallery-options");
+    const photo=shop.querySelector("[data-main-photo]");
+    const dialog=shop.querySelector("[data-photo-dialog]");
+    if (!gallery || !photo) return null;
+    function selectPhoto(button) {
+      for (const b of gallery.querySelectorAll("button")) b.setAttribute("aria-pressed",String(b===button));
+      photo.src=button.dataset.photo;
+      photo.alt=button.getAttribute("aria-label") || "Product photo";
+    }
+    gallery.addEventListener("click",e=>{
+      const button=e.target.closest("button[data-photo]");
+      if (button && gallery.contains(button)) selectPhoto(button);
+    });
+    if (dialog) {
+      shop.querySelector("[data-photo-zoom]")?.addEventListener("click",()=>{
+        const zoom=dialog.querySelector("[data-zoom-photo]");
+        zoom.src=photo.currentSrc || photo.src; zoom.alt=photo.alt;
+        dialog.querySelector("[data-zoom-caption]").textContent=photo.alt;
+        dialog.showModal();
+      });
+      dialog.querySelector("[data-close-zoom]").addEventListener("click",()=>dialog.close());
+      dialog.addEventListener("click",e=>{ if(e.target===dialog) dialog.close(); });
+      dialog.addEventListener("close",()=>dialog.querySelector("[data-zoom-photo]").removeAttribute("src"));
+    }
+    return { gallery, photo, selectPhoto };
+  }
+  function initShop() {
+    for (const shop of document.querySelectorAll("[data-sc-shop]")) {
+      if (shop.dataset.initialized) continue;
+      shop.dataset.initialized = "true";
+      const shared=initGallery(shop);
+      const sizeGuide=shop.querySelector("[data-size-guide-link]");
+      sizeGuide?.addEventListener("click",()=>{
+        const guide=document.getElementById(sizeGuide.hash.slice(1));
+        if (guide) guide.open=true;
+      });
+      const form = shop.querySelector(".sc-shop-form");
+      if (!form) continue;
+      const result = shop.querySelector(".sc-shop-test-result");
+      function addToCart(item) {
+        const error=shop.querySelector("[data-cart-error]");
+        try {
+          if (!window.SteelCrownCart) throw new Error("Cart is unavailable. Refresh this page.");
+          window.SteelCrownCart.add(item);
+          error.hidden=true;
+          return true;
+        } catch (e) {
+          result.hidden=true; error.textContent=e.message; error.hidden=false;
+          return false;
+        }
+      }
+      // A fixed-design item can switch between real color-specific product
+      // galleries without calling Printful or creating a live order.
+      if (!shop.dataset.previewApi) {
+        const {gallery,selectPhoto}=shared;
+        const price=Number(shop.dataset.priceCents || 0);
+        const colors=new Set(Array.from(form.querySelectorAll("[name=color]")).map(el=>el.value));
+        const money=cents=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(cents/100);
+        function color() { return form.querySelector("[name=color]:checked")?.value || ""; }
+        function subtotal() { return money(price*Number(form.querySelector("[name=quantity]").value)); }
+        function updateColor() {
+          const selected=color();
+          const matching=Array.from(gallery.querySelectorAll("button[data-variant]")).filter(button=>button.dataset.variant===selected);
+          for (const button of gallery.querySelectorAll("button[data-variant]")) button.hidden=button.dataset.variant!==selected;
+          if (matching.length) selectPhoto(matching[0]);
+          shop.querySelector("[data-current-color]").textContent=selected;
+          shop.querySelector("[data-gallery-caption]").textContent=selected+" · Original Printful mockups.";
+        }
+        function updateSubtotal() { shop.querySelector("[data-subtotal]").textContent=subtotal(); }
+        form.addEventListener("submit",event=>{
+          event.preventDefault();
+          const qty=new FormData(form).get("quantity");
+          if (!colors.has(color()) || !quantities.has(qty) || !form.reportValidity()) return;
+          if (!addToCart({product:"dad-hat",color:color(),quantity:Number(qty)})) return;
+          shop.querySelector("[data-order-color]").textContent=color();
+          shop.querySelector("[data-order-quantity]").textContent=qty;
+          shop.querySelector("[data-order-subtotal]").textContent=subtotal();
+          result.hidden=false;
+        });
+        form.addEventListener("change",event=>{
+          if (event.target.name==="color") updateColor();
+          updateSubtotal();result.hidden=true;
+        });
+        shop.querySelector("[data-reset-order]")?.addEventListener("click",()=>{
+          form.reset();updateColor();updateSubtotal();result.hidden=true;form.querySelector("[name=color]").focus();
+        });
+        updateColor();updateSubtotal();form.inert=false;form.querySelector("[type=submit]").disabled=false;
+        continue;
+      }
+      const {gallery,photo,selectPhoto}=shared;
+      const input = form.querySelector("#sc-shop-last-name");
+      const counter = shop.querySelector("[data-name-count]");
+      const originalGallery = gallery.innerHTML;
+      const caption = shop.querySelector("[data-gallery-caption]");
+      const render = shop.querySelector("[data-generate-preview]");
+      const status = shop.querySelector("[data-render-status]");
+      const progress = shop.querySelector("[data-render-progress]");
+      const orderButton = form.querySelector("[type=submit]");
+      const orderNote = shop.querySelector("[data-order-note]");
+      const api = shop.dataset.previewApi.replace(/\/$/,"");
+      let connected = false, availableNames = [], busy = false, revision = 0;
+      let selectedRender = null;
+
+      function name() { return input.value.normalize("NFC").trim().replace(/\s+/g," ").toLocaleUpperCase("en-US"); }
+      function size() { return form.querySelector("[name=size]:checked")?.value || ""; }
+      function validate() {
+        const text=name();
+        const valid=!text || (Array.from(text).length<=18 && validText.test(text));
+        input.setCustomValidity(valid ? "" : "Enter up to 18 letters, spaces, hyphens, periods or apostrophes.");
+        counter.textContent=Array.from(text).length+"/18";
+        return valid;
+      }
+      function resetGallery() {
+        gallery.innerHTML=originalGallery;
+        selectPhoto(gallery.querySelector("button"));
+        caption.textContent="Original Printful product images. Sample lettering shows where names will appear.";
+        selectedRender=null;
+      }
+      function refreshOrder() {
+        const matching=selectedRender && selectedRender.size===size() && selectedRender.name===name();
+        const valid=validate();
+        orderButton.disabled=busy || !size() || !valid || (!!name() && !matching);
+        if (orderNote) orderNote.textContent=busy
+          ? "Wait for your personalized preview to finish."
+          : !valid ? "Use up to 18 letters, spaces, hyphens, periods or apostrophes."
+          : !size() ? "Select your size to add to the test cart."
+          : name() && !matching ? "Generate and review your personalized photos first."
+          : "Test cart only. Shipping and taxes are not included.";
+      }
+      function refreshButton() {
+        const canPersonalize=!name() || availableNames.includes(size());
+        if (progress) progress.hidden=!busy;
+        refreshOrder();
+        render.disabled=busy || !connected || !size() || !canPersonalize || !validate();
+        if (!connected) return;
+        if (busy) return;
+        if (!validate()) status.textContent="Please use letters, spaces, hyphens, periods or apostrophes (up to 18 characters).";
+        else if (!size()) status.textContent="Choose a size to enable your Printful preview.";
+        else if (name() && !canPersonalize) status.textContent="Personalized previews are not enabled for this size yet. Leave the name blank to test the original Printful render.";
+        else if (!selectedRender) status.textContent="Printful generates the preview on request. A first personalized render may take a few minutes.";
+      }
+      async function request(path,options={}) {
+        const response=await fetch(api+path,{...options, credentials:"omit",cache:"no-store"});
+        const data=await response.json();
+        if (!response.ok) throw new Error(data.error || "Printful could not complete the preview.");
+        return data;
+      }
+      async function connect() {
+        if (!api) return;
+        status.textContent="Connecting to Printful. This can take a moment…";
+        try {
+          const cfg=await request("/api/config");
+          connected=cfg.connected===true;
+          availableNames=Array.isArray(cfg.personalized_sizes)?cfg.personalized_sizes:[];
+          if (!connected) status.textContent="Printful rendering is awaiting setup. You can still add an unpersonalized jacket to the test cart.";
+          refreshButton();
+        } catch (_) {
+          status.textContent="The preview service is unavailable. Refresh the page to reconnect.";
+        }
+      }
+      function renderPhotos(images,personalized,source) {
+        const valid=images.filter(i=>typeof i.url==="string" && i.url.startsWith("https://"));
+        if (!valid.length) throw new Error("Printful returned no preview images.");
+        gallery.replaceChildren();
+        for (const image of valid) {
+          const button=document.createElement("button");
+          button.type="button";
+          button.dataset.photo=image.url;
+          button.setAttribute("aria-label",image.label || "Printful jacket mockup");
+          button.setAttribute("aria-pressed","false");
+          const thumb=document.createElement("img");
+          thumb.src=image.url; thumb.alt=""; thumb.loading="lazy"; thumb.referrerPolicy="no-referrer";
+          const label=document.createElement("span"); label.textContent=image.label || "Jacket";
+          button.append(thumb,label); gallery.append(button);
+        }
+        const views=Array.from(gallery.querySelectorAll("button"));
+        const bestBack=views.find(b=>/men|model/i.test(b.getAttribute("aria-label")) && /back/i.test(b.getAttribute("aria-label")))
+          || views.find(b=>/^back$/i.test(b.getAttribute("aria-label"))) || views.find(b=>/back/i.test(b.getAttribute("aria-label")));
+        selectPhoto((personalized && bestBack) || views[0]);
+        caption.textContent=personalized
+          ? (source==="original_source_candidate"
+              ? "Printful mockup using the full-resolution back artwork. Production proof pending."
+              : "Printful mockup using template preview artwork. Production proof pending.")
+          : "Original product template rendered by Printful. Any sample lettering is part of the template.";
+      }
+      render.addEventListener("click",async()=>{
+        if (render.disabled || !form.reportValidity()) return;
+        const s=size(), n=name(), version=++revision;
+        busy=true; result.hidden=true; selectedRender=null; refreshButton(); status.textContent="Sending your jacket to Printful for rendering…";
+        try {
+          let job=await request("/api/previews",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({size:s,name:n})});
+          for (let i=0; job.status==="pending" && i<25; i++) {
+            status.textContent=job.phase==="preparing_artwork" ? "Preparing your personalized artwork…" : "Printful is creating your mockup. Please keep this page open…";
+            await wait(Math.max(12000,Number(job.poll_after_seconds||12)*1000));
+            if (!shop.isConnected || version!==revision) return;
+            job=await request("/api/previews/"+encodeURIComponent(job.id));
+          }
+          if (!shop.isConnected || version!==revision) return;
+          if (job.status!=="completed") throw new Error("Preview not ready. Please try again shortly.");
+          renderPhotos(job.images,job.personalized===true,job.artwork_source);
+          selectedRender={size:s,name:n,id:job.id};
+          status.textContent="Printful preview ready.";
+          if (window.innerWidth<=760) photo.scrollIntoView({block:"center",behavior:"smooth"});
+        } catch(e) {
+          if (version===revision) status.textContent=e.message || "Preview unavailable. Please try again.";
+        } finally {
+          if (version===revision) {
+            busy=false; if(progress) progress.hidden=true; refreshOrder(); render.disabled=!connected || !size() || (name()&&!availableNames.includes(size())) || !validate();
+          }
+        }
+      });
+      function invalidate() {
+        revision++;
+        if (selectedRender || busy) resetGallery();
+        busy=false;
+        result.hidden=true;validate();refreshButton();
+      }
+      input.addEventListener("input",invalidate);
+      for(const radio of form.querySelectorAll("[name=size]")) radio.addEventListener("change",invalidate);
+      function updateSubtotal() {
+        shop.querySelector("[data-subtotal]").textContent=new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(69*Number(form.querySelector("[name=quantity]").value));
+      }
+      form.addEventListener("change",()=>{result.hidden=true;updateSubtotal();});
+      form.addEventListener("submit",event=>{
+        event.preventDefault();
+        const data=new FormData(form);
+        if (orderButton.disabled || !validate() || !form.reportValidity() || !sizes.has(data.get("size")) || !quantities.has(data.get("quantity"))) return;
+        if (!addToCart({product:"team-jacket",size:data.get("size"),name:name(),quantity:Number(data.get("quantity")),preview_id:selectedRender?.id || ""})) return;
+        shop.querySelector("[data-order-size]").textContent=data.get("size");
+        shop.querySelector("[data-order-quantity]").textContent=data.get("quantity");
+        shop.querySelector("[data-order-name]").textContent=name()||"None";
+        result.hidden=false;
+      });
+      shop.querySelector("[data-reset-order]").addEventListener("click",()=>{
+        form.reset();invalidate();resetGallery();updateSubtotal();form.querySelector("[name=size]").focus();
+      });
+      validate();form.inert=false;refreshOrder();connect();
+    }
+  }
+  if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",initShop,{once:true});
+  else initShop();
+  if (typeof document$!=="undefined" && typeof document$.subscribe==="function") document$.subscribe(initShop);
+})();
