@@ -380,3 +380,35 @@ Live provider response validation, final Tax settings and active jurisdiction
 registrations, fee/tax treatment, working capital, physical sample approval,
 and controlled end-to-end release testing remain required. Do not claim this
 adapter alone is an operational live shop.
+
+#### Isolated live Stripe payment verifier
+
+`production_payment.py` adds the private read-only counterpart to the
+Printful production adapter. It authenticates signed Stripe events using
+the separate live webhook secret, ignores unpaid / unrelated events, and
+requires fresh server-retrieved account, Tax settings, active NC
+registration, exact live hat Price and Product, Checkout Session and line
+items. The server's order-plan HMAC binds the session, price, cart quantities,
+shipping method, shipping cost and canonical address. Only an exact match
+with reconciled item and shipping tax can supply a VerifiedPlan to the
+production worker. No customer address is stored in signed metadata.
+The worker still independently verifies capture, refunds, disputes, actual
+fees, Printful cost, and ledger/approval state before any write.
+
+This module is NOT a live checkout creator, public webhook route, or
+worker scheduler. No live API calls were made during testing; synthetic
+fixtures do not establish real provider behavior or tax compliance.
+Keep `SHOP_LIVE_PAYMENT_VERIFICATION` absent until the real integration
+has been exercised and reviewed. Before release it requires an isolated
+restricted `STRIPE_LIVE_SECRET_KEY`, `STRIPE_LIVE_ACCOUNT_ID`, confirmed
+`STRIPE_LIVE_HAT_PRICE_ID` and `STRIPE_LIVE_HAT_TAX_CODE`, separate
+`STRIPE_LIVE_WEBHOOK_SECRET` and independently generated 32-byte random
+hex `SHOP_LIVE_PLAN_SECRET`. Store all secrets in Render's protected
+configuration, never in source or chat. None should reuse sandbox secrets.
+Provide the actual live Price with tax-exclusive USD 2700 cents and the
+owner-confirmed physical-goods tax category; do not assume a general
+services preset is correct for merchandise. Test the real shipping-address
+quote/signature flow before allowing payment; never expose a payable session
+with a placeholder shipping rate. Configure live webhooks and durable job
+dispatch/retry before release, and handle failed payment, refund and
+dispute exceptions. No production flag is enabled by this code.
