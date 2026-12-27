@@ -83,7 +83,7 @@ def form_page(user, owner, colors):
 
 def payment_page(result, pk, nonce, *, public=False, return_path=PATH):
     totals = "".join(f'<li>{label}: <strong>{dollars(result[key])}</strong></li>'
-                     for key,label in (("subtotal","Hat"),("shipping","Shipping"),("tax","Sales tax"),("total","Total")))
+                     for key,label in (("subtotal","Merchandise"),("shipping","Shipping"),("tax","Sales tax"),("total","Total")))
     # Only Stripe-hosted fields receive card data. No form submission to our backend.
     content = ('<p class="banner">Check the total below before paying. '
                 'Do not reload or leave this payment page until the payment finishes.</p>'
@@ -155,7 +155,7 @@ class LivePilot:
                         " font-src https://*.stripe.com https://*.link.com")
             headers = [("Cache-Control","no-store, private"),("X-Content-Type-Options","nosniff"),
                        ("X-Frame-Options","DENY"),("X-Robots-Tag","noindex, nofollow"),
-                       ("Referrer-Policy","no-referrer"),("Content-Security-Policy",csp),
+                       ("Referrer-Policy","same-origin" if not payment else "no-referrer"),("Content-Security-Policy",csp),
                        ("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(data)))]
             phrases = {200:"OK",400:"Bad Request",401:"Unauthorized",403:"Forbidden",404:"Not Found",
                        409:"Conflict",429:"Too Many Requests",503:"Service Unavailable"}

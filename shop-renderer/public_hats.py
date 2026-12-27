@@ -12,7 +12,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from checkout import CheckoutError, digest
-from live_pilot import CAP, FIELDS, payment_page
+from live_pilot import FIELDS, payment_page
 from owner_review import ORIGIN, document, esc
 from production_checkout import ProductionCheckout
 from production_orders import LIVE_SESSION
@@ -23,10 +23,13 @@ STATUS_PATH = "/shop/hat-order"
 CONFIG_PATH = "/api/live-hats/config"
 SHOP = "https://steelcrownhistoricalfencing.com/shop/"
 CONTACT = "steelcrownhistoricalfencing@gmail.com"
-FORM_RE = re.compile(r"([0-9a-f]{32})\.([0-9]{1,12})\.([0-9a-f]{64})")
+FORM_RE = re.compile(r"([0-9a-f]{32})\.([0-9]{1,12})\.([1-5])\.([0-9a-f]{64})")
 STATUS_RE = re.compile(r"([0-9a-f]{32})\.([0-9a-f]{64})")
 HOURLY_MAX = 12
 DAILY_MAX = 36
+MAX_QUANTITY = 5
+MAX_TOTAL = 20000
+PUBLIC_FIELDS = FIELDS | {"quantity"}
 
 
 def signature(secret, text):
@@ -76,17 +79,18 @@ def shell(title,body):
                     f'<nav><a href="{SHOP}">Return to shop</a></nav>')
 
 
-def order_form(token):
+def order_form(token, quantity):
     def field(name,label,autocomplete,maxlen=160,kind="text",required=True):
         return (f'<p><label for="{name}">{label}</label><br><input id="{name}" name="{name}" '
                 f'type="{kind}" autocomplete="{autocomplete}" maxlength="{maxlen}" '
                 f'{"required" if required else ""} style="font:inherit;width:100%;padding:10px"></p>')
     states="".join(f'<option>{s}</option>' for s in sorted(STATES))
     return shell("Order your Steel Crown hat",
-        '<article><h2>Black dad hat · $27.00</h2><p>Embroidered crown, adjustable fit. One hat per order for our initial launch. '
-        'US delivery only. Shipping and applicable sales tax are added before payment.</p></article>'
+        f'<article><h2>{quantity} × Black dad hat · ${quantity*27:.2f}</h2><p>Embroidered crown, adjustable fit. '
+        'US delivery only. Shipping and applicable sales tax are added before payment.</p>'
+        f'<p><a href="{SHOP}cart/">Edit your cart</a></p></article>'
         f'<article><form method="post" action="{CHECKOUT_PATH}">'
-        f'<input type="hidden" name="csrf" value="{esc(token)}"><input type="hidden" name="color" value="Black">'
+        f'<input type="hidden" name="csrf" value="{esc(token)}"><input type="hidden" name="color" value="Black"><input type="hidden" name="quantity" value="{quantity}">'
         +field("name","Recipient name","shipping name")+field("email","Receipt email","email",254,"email")
         +field("line1","Street address","shipping address-line1")+field("line2","Apartment or suite (optional)","shipping address-line2",required=False)
         +field("city","City","shipping address-level2",80)
@@ -117,17 +121,17 @@ class PublicHats:
         except Exception:
             return False
 
-    def _form_token(self,secret):
+    def _form_token(self,secret,quantity):
         now=int(self.clock())
         nonce=secrets.token_hex(16)
-        return f"{nonce}.{now}.{signature(secret,'public-form:'+nonce+':'+str(now))}"
+        return f"{nonce}.{now}.{quantity}.{signature(secret,'public-form:'+nonce+':'+str(now)+':'+str(quantity))}"
 
-    def _check_token(self,secret,token):
+    def _check_token(self,secret,token,quantity):
         m=FORM_RE.fullmatch(token)
         if m is None:
             raise CheckoutError(403,"Invalid checkout form. Open the store again.")
-        nonce,ts,sig=m.groups()
-        if not 0<=int(self.clock())-int(ts)<=900 or not hmac.compare_digest(sig,signature(secret,'public-form:'+nonce+':'+ts)):
+        nonce,ts,qty,sig=m.groups()
+        if qty!=str(quantity) or not 0<=int(self.clock())-int(ts)<=900 or not hmac.compare_digest(sig,signature(secret,'public-form:'+nonce+':'+ts+':'+qty)):
             raise CheckoutError(403,"Checkout form expired. Open the store again.")
         return nonce
 
@@ -164,11 +168,13 @@ class PublicHats:
                         extra="<p>Tracking will appear here once Printful provides it.</p>"
             except Exception:
                 extra="<p>Tracking is not available yet. Please check again later.</p>"
+        if state in {"submitted_verified","queued","processing","review_required","reconcile_required"}:
+            extra+=f'<p><a href="{SHOP}?clear_live_cart=1">Return to shop and clear your cart</a></p>'
         return shell("Order status",f'<article><h2>{esc(labels.get(state,"Your order needs review."))}</h2>{extra}'
                      f'<p>Bookmark this page to check fulfillment and tracking. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> for help.</p></article>')
 
     def handle(self,environ,start_response):
-        nonce=secrets.token_urlsafe(24);payment=False
+        nonce=secrets.token_urlsafe(24);payment=False;form_page=False
         def respond(code,body):
             data=body.encode()
             csp="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
@@ -180,7 +186,7 @@ class PublicHats:
             phrases={200:"OK",400:"Bad Request",403:"Forbidden",404:"Not Found",409:"Conflict",429:"Too Many Requests",503:"Service Unavailable"}
             start_response(f"{code} {phrases.get(code,'Error')}",[("Content-Type","text/html; charset=utf-8"),
                 ("Content-Length",str(len(data))),("Cache-Control","no-store, private"),("X-Content-Type-Options","nosniff"),
-                ("Referrer-Policy","no-referrer"),("X-Robots-Tag","noindex, nofollow"),("X-Frame-Options","DENY"),
+                ("Referrer-Policy","same-origin" if form_page else "no-referrer"),("X-Robots-Tag","noindex, nofollow"),("X-Frame-Options","DENY"),
                 ("Content-Security-Policy",csp)])
             return [data]
         try:
@@ -194,18 +200,26 @@ class PublicHats:
                 raise CheckoutError(503,"Real hat orders are not available at the moment.")
             secret=queue.reader.secret
             if method=="GET":
-                return respond(200,order_form(self._form_token(secret)))
+                query=parse_qs(environ.get("QUERY_STRING","")[:256],max_num_fields=4)
+                qty=query.get("quantity",["1"])
+                if len(qty)!=1 or not re.fullmatch(r"[1-5]",qty[0]):
+                    raise CheckoutError(400,"Choose between 1 and 5 black hats in your cart.")
+                quantity=int(qty[0]);form_page=True
+                return respond(200,order_form(self._form_token(secret,quantity),quantity))
             if method!="POST" or environ.get("HTTP_ORIGIN")!=ORIGIN:
                 raise CheckoutError(403,"Invalid checkout request.")
             length=int(environ.get("CONTENT_LENGTH") or 0)
             if not 0<length<=4096 or environ.get("CONTENT_TYPE","").split(";")[0]!="application/x-www-form-urlencoded":
                 raise CheckoutError(400,"Invalid checkout request.")
-            fields=parse_qs(environ["wsgi.input"].read(length).decode(),max_num_fields=len(FIELDS),
+            fields=parse_qs(environ["wsgi.input"].read(length).decode(),max_num_fields=len(PUBLIC_FIELDS),
                             strict_parsing=True,keep_blank_values=True)
-            if set(fields)!=FIELDS or any(len(v)!=1 for v in fields.values()):
+            if set(fields)!=PUBLIC_FIELDS or any(len(v)!=1 for v in fields.values()):
                 raise CheckoutError(400,"Invalid checkout request.")
             f={k:v[0].strip() for k,v in fields.items()}
-            form_nonce=self._check_token(secret,f["csrf"])
+            if not re.fullmatch(r"[1-5]",f["quantity"]):
+                raise CheckoutError(400,"Choose between 1 and 5 black hats.")
+            quantity=int(f["quantity"])
+            form_nonce=self._check_token(secret,f["csrf"],quantity)
             if f["color"]!="Black" or not 1<=len(f["name"])<=160 or any(ord(c)<32 or ord(c)==127 for c in f["name"]):
                 raise CheckoutError(400,"Enter the recipient name and select the black hat.")
             if not 1<=len(f["email"])<=254 or not re.fullmatch(r"[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+\.[^\s@\x00-\x1f\x7f]+",f["email"]):
@@ -220,8 +234,8 @@ class PublicHats:
                 raise CheckoutError(409,"This checkout was already opened. Do not submit a duplicate order.")
             status_path=STATUS_PATH+"?token="+self.status_token(secret,form_nonce)
             producer=self.producer(queue.reader,queue.worker.provider,self.shipping,queue.worker.approved,env=self.runtime.env)
-            result=producer.create([{"product":"dad-hat","quantity":1,"color":"Black"}],f["name"],address,
-                                   customer_email=f["email"],max_total=CAP,return_url=ORIGIN+status_path)
+            result=producer.create([{"product":"dad-hat","quantity":quantity,"color":"Black"}],f["name"],address,
+                                   customer_email=f["email"],max_total=MAX_TOTAL,return_url=ORIGIN+status_path)
             slots.attach(form_nonce,result["session_id"])
             body=payment_page(result,self.runtime.env["STRIPE_LIVE_PUBLISHABLE_KEY"],nonce,public=True,return_path=status_path)
             payment=True
