@@ -25,12 +25,13 @@ from checkout import CheckoutError, MARKER, SESSION, digest, valid_token, sessio
 from fulfillment import draft_review
 from cost_review import estimate, read_cost, needs_attention
 from shipping_checkout import is_form, lines_from, verify_form
-from artwork_store import LIMIT as ARTWORK_LIMIT
+from artwork_store import LIMIT as ARTWORK_LIMIT, FrontArtworkStore
 from draft_ledger import LedgerError, LookupUnavailable
 from sandbox_drafts import SandboxDrafts
 
 PATH = "/owner/orders"
 ARTWORK_PATH = "/owner/artwork"
+FRONT_ARTWORK_PATH = "/owner/jacket-front"
 LIVE_READINESS_PATH = "/owner/live-readiness"
 ORIGIN = "https://steel-crown-printful-preview.onrender.com"
 USERS = {"chris": "SHOP_OWNER_CHRIS_PASSWORD", "jennifer": "SHOP_OWNER_JENNIFER_PASSWORD"}
@@ -521,6 +522,8 @@ class OwnerReview:
     def artwork_page(self, user):
         verified = self.renderer.artwork_store.read() is not None
         status = "Original artwork verified and available for sandbox rendering." if verified else "Original artwork not currently stored."
+        front = FrontArtworkStore(self.renderer.artwork_store.directory)
+        front_status = "Original crown verified." if front.read() is not None else "Original crown not currently stored."
         persistent = os.path.ismount(self.renderer.artwork_store.directory.parent)
         storage = ("Persistent disk attached; the verified original is retained across deployments. Keep a separate backup."
                    if persistent else "Temporary storage may clear the original after a deploy or restart.")
@@ -529,9 +532,11 @@ class OwnerReview:
             '<p class="banner"><strong>Sandbox only.</strong> This installs the exact reviewed back logo for Printful mockups. It does not approve production or send any orders.</p>'
             f'<article><h2>{esc(status)}</h2><p>Upload the original 3000 × 3000 PNG, Steel_Crown_Logo_150DPI.png. Only the pre-reviewed file fingerprint is accepted. {esc(storage)}</p>'
             f'<form method="post" action="{ARTWORK_PATH}" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{esc(self.csrf(user,"artwork","upload"))}"><p><label for="original">Original back artwork</label></p><input id="original" type="file" name="artwork" accept="image/png,.png" required><p><button class="primary">Verify and store artwork</button></p></form></article>'
+            f'<article><h2>{esc(front_status)}</h2><p>Upload the exact original 3000 × 2143 crown PNG, Steel_Crown_Crown_Only_150DPI.png. This is for full-resolution proof generation only.</p>'
+            f'<form method="post" action="{FRONT_ARTWORK_PATH}" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{esc(self.csrf(user,"front-artwork","upload"))}"><p><label for="front-original">Original front crown artwork</label></p><input id="front-original" type="file" name="artwork" accept="image/png,.png" required><p><button class="primary">Verify and store crown</button></p></form></article>'
             f'<nav><a href="{PATH}">Return to orders</a></nav>')
 
-    def upload_artwork(self, user, environ):
+    def upload_artwork(self, user, environ, *, front=False):
         if environ.get("HTTP_ORIGIN") != ORIGIN:
             raise CheckoutError(403, "Invalid request origin.")
         length = int(environ.get("CONTENT_LENGTH") or 0)
@@ -558,10 +563,11 @@ class OwnerReview:
                 raise CheckoutError(400, "Invalid artwork upload.")
             fields[name] = part.get_payload(decode=True)
         if set(fields) != {"csrf","artwork"} or not isinstance(fields["csrf"],bytes) or not hmac.compare_digest(
-                fields["csrf"], self.csrf(user,"artwork","upload").encode()):
+                fields["csrf"], self.csrf(user,"front-artwork" if front else "artwork","upload").encode()):
             raise CheckoutError(403, "Invalid artwork upload token.")
         try:
-            self.renderer.artwork_store.save(fields["artwork"])
+            store = FrontArtworkStore(self.renderer.artwork_store.directory) if front else self.renderer.artwork_store
+            store.save(fields["artwork"])
         except OSError:
             raise CheckoutError(503, "Private artwork storage is unavailable.") from None
 
@@ -584,12 +590,12 @@ class OwnerReview:
                 if method != "GET":
                     raise CheckoutError(404, "Not found.")
                 return respond(200, self.live_readiness_page(user))
-            if environ.get("PATH_INFO") == ARTWORK_PATH:
+            if environ.get("PATH_INFO") in {ARTWORK_PATH, FRONT_ARTWORK_PATH}:
                 if method == "GET":
                     return respond(200, self.artwork_page(user))
                 if method != "POST":
                     raise CheckoutError(404, "Not found.")
-                self.upload_artwork(user, environ)
+                self.upload_artwork(user, environ, front=environ.get("PATH_INFO")==FRONT_ARTWORK_PATH)
                 return respond(303, self.artwork_page(user), [("Location",ARTWORK_PATH)])
             if method == "GET":
                 raw_query = environ.get("QUERY_STRING", "")
