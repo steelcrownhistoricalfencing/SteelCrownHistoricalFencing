@@ -36,8 +36,14 @@ hide:
       <div class="sc-product-meta"><span>One size, adjustable</span><span>Made to order</span></div>
       <div data-live-hat-buy hidden>
         <p><strong>Black · One size · Adjustable</strong></p>
-        <p>One hat per order. Shipping and applicable sales tax calculated at checkout.</p>
-        <p><a class="sc-shop-test-button sc-live-buy-button" href="https://steel-crown-printful-preview.onrender.com/shop/black-hat">Buy black hat · $27.00</a></p>
+        <p>Shipping and applicable sales tax calculated at checkout.</p>
+        <form class="sc-live-hat-form" data-live-hat-form>
+          <div class="sc-shop-field sc-shop-quantity"><label for="sc-live-hat-quantity">Quantity</label><select id="sc-live-hat-quantity" name="quantity"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></div>
+          <div class="sc-shop-total"><span>Merchandise subtotal</span><strong data-live-subtotal>$27.00</strong></div>
+          <button type="submit" class="sc-shop-test-button">Add to cart</button>
+          <p class="sc-order-note" data-live-cart-status role="status" aria-live="polite"></p>
+          <a class="sc-card-link" href="../cart/">View cart →</a>
+        </form>
       </div>
       <form class="sc-shop-form" data-hat-test-form autocomplete="off" inert>
         <fieldset class="sc-shop-field">

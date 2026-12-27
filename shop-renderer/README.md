@@ -486,3 +486,11 @@ reconciliation. A customer can bookmark their private status URL for tracking;
 Stripe receives the receipt email. Shipment notification email is not implemented.
 The first real purchase remains an end-to-end production verification; do not
 claim actual paid fulfillment is verified before it occurs.
+
+#### Public cart and browser form
+The live cart is stored separately from the sandbox cart. Black hats only, 1–5
+per checkout, USD 27 each plus actual shipping and tax, USD 200 maximum total.
+The server validates the quantity and binds it to its signed checkout form;
+it never trusts the browser's subtotal. The shipping form sends
+`Referrer-Policy: same-origin` so browsers include a correct same-origin POST
+Origin value. All payment and private status pages still use no-referrer.

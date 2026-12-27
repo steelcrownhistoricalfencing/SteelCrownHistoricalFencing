@@ -55,8 +55,8 @@ extra_css:
 extra_javascript:
   - assets/js/traditions-interactive.js
   - assets/js/document-print.js
-  - assets/js/cart.js?v=20261223-form-fix
-  - assets/js/shop.js?v=20261227-live-hat
+  - assets/js/cart.js?v=20261227-live-cart
+  - assets/js/shop.js?v=20261227-live-cart
 
 nav:
   - Home: index.md

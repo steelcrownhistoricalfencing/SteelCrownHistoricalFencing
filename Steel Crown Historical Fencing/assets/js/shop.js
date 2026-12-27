@@ -1,4 +1,4 @@
-/* Printful product gallery and test cart. No live orders. */
+/* Printful product gallery and cart. Live hats are separate from previews. */
 (() => {
   "use strict";
   const sizes = new Set(["XS","S","M","L","XL","2XL","3XL"]);
@@ -258,13 +258,32 @@
       const config=r.ok?await r.json():null;
       if(!config || config.available!==true || !notice.isConnected)return;
       notice.hidden=false;
+      window.SteelCrownCart?.setLiveReady(true);
       const testNotice=document.querySelector("[data-test-shop-notice]");
       if(testNotice)testNotice.hidden=true;
       const buy=document.querySelector("[data-live-hat-buy]");
+      const jacket=document.querySelector('[data-product="team-jacket"]');
+      if(jacket){const submit=jacket.querySelector('button[type="submit"]');if(submit)submit.hidden=true;
+        const result=jacket.querySelector(".sc-shop-test-result");if(result)result.hidden=true;
+        const note=jacket.querySelector("[data-order-note]");if(note)note.hidden=true;
+        jacket.querySelector("[data-jacket-preview-note]").hidden=false;
+      }
       if(buy){
+        window.SteelCrownCart?.setLiveReady(true);
         buy.hidden=false;
         const form=document.querySelector("[data-hat-test-form]");
-        if(form){form.hidden=true;form.inert=true;}
+        if(form){form.reset();form.querySelector("[name=color]:checked")?.dispatchEvent(new Event("change",{bubbles:true}));form.hidden=true;form.inert=true;}
+        const live=buy.querySelector("[data-live-hat-form]");
+        const status=buy.querySelector("[data-live-cart-status]");
+        const qty=live.elements.quantity;
+        const refresh=()=>buy.querySelector("[data-live-subtotal]").textContent=new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(27*Number(qty.value));
+        qty.addEventListener("change",()=>{refresh();status.textContent="";});
+        live.addEventListener("submit",event=>{
+          event.preventDefault();
+          try {window.SteelCrownCart.addLive(Number(qty.value));status.textContent="Added to your cart.";}
+          catch(e){status.textContent=e.message || "Unable to add this hat. Refresh and try again.";}
+        });
+        refresh();
       }
     }catch(_){/* Keep test-only storefront if availability cannot be verified. */}
   }
