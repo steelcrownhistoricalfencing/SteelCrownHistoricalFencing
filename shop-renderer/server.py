@@ -25,7 +25,7 @@ from jacket_proof_store import ProofStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 from production_runtime import ProductionRuntime
 from live_pilot import LivePilot, PATH as LIVE_PILOT_PATH
-from public_hats import PublicHats, CHECKOUT_PATH, STATUS_PATH, CONFIG_PATH
+from public_hats import PublicHats, CHECKOUT_PATH, STATUS_PATH, CONFIG_PATH, JACKET_PATH, JACKET_STATUS
 
 LOG = logging.getLogger("gunicorn.error")
 LIVE_RUNTIME = ProductionRuntime()
@@ -607,7 +607,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
         path = environ.get("PATH_INFO","")
-        if path in {CHECKOUT_PATH, STATUS_PATH}:
+        if path in {CHECKOUT_PATH, STATUS_PATH, JACKET_PATH, JACKET_STATUS}:
             return public_hats.handle(environ,start_response)
         if path == LIVE_PILOT_PATH:
             return pilot.handle(environ, start_response)
@@ -646,7 +646,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
                                                 environ.get("HTTP_STRIPE_SIGNATURE",""))
                 return send(code,data)
             if method == "GET" and path == CONFIG_PATH:
-                return send(200,{"available":public_hats.ready()})
+                return send(200,{"available":public_hats.ready(),"jacket":public_hats.jacket_ready()})
             if method == "GET" and path == "/api/config":
                 return send(200,{"connected":renderer.available(),
                                  "personalized_sizes":personalized_sizes(),
