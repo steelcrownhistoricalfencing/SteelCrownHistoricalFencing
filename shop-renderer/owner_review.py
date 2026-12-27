@@ -516,7 +516,7 @@ class OwnerReview:
             '<li>Inspect the hat samples and approve their exact designs.</li><li>Complete the private live checkout pilot and verify tax, actual shipping, payment, cost and fulfillment.</li>'
             '<li>Verify customer notifications, policies and exception monitoring before public release.</li></ol>'
             '<p>Personalized jackets remain blocked until production artwork and a physical sample are approved.</p></article>'
-            f'<nav><a href="{PATH}">Return to orders</a></nav>')
+            f'<nav><a href="{PATH}">Return to orders</a> <a href="/owner/live-pilot">Live hat pilot</a></nav>')
 
     def artwork_page(self, user):
         verified = self.renderer.artwork_store.read() is not None
