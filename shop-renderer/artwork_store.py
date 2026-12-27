@@ -13,10 +13,11 @@ FILENAME = "jacket-back-original.png"
 
 
 class ArtworkStore:
+    filename = FILENAME
     def __init__(self, directory=None):
         self.directory = Path(directory or os.environ.get("SHOP_ARTWORK_DIR")
                               or (Path(tempfile.gettempdir()) / "steel-crown-private-artwork"))
-        self.path = self.directory / FILENAME
+        self.path = self.directory / self.filename
 
     def _check_directory(self, create=False):
         if create:
@@ -68,3 +69,15 @@ class ArtworkStore:
         finally:
             if temp is not None:
                 os.unlink(temp)
+
+
+class FrontArtworkStore(ArtworkStore):
+    """The original crown file; isolated from the existing back upload."""
+    filename = "jacket-front-original.png"
+
+    @staticmethod
+    def validate(data):
+        from jacket_artwork_proof import FRONT_SOURCE_SHA256
+        if (not isinstance(data, bytes) or not 0 < len(data) <= LIMIT
+                or hashlib.sha256(data).hexdigest() != FRONT_SOURCE_SHA256):
+            raise CheckoutError(409, "This is not the reviewed original crown artwork.")
