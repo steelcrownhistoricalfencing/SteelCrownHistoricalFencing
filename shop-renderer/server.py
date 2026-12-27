@@ -628,9 +628,14 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
             return [body]
         try:
             proof_url = re.fullmatch(r"/jacket-proof/([0-9a-f]{64})/([a-z_]+)\.png",path)
-            if method == "GET" and proof_url:
+            if method in {"GET", "HEAD"} and proof_url:
                 content = ProofStore(renderer.artwork_store.directory).read(proof_url[1],proof_url[2])
-                return send(200,content,"image/png") if content is not None else send(404,{"error":"Not found"})
+                if content is None:
+                    return send(404,{"error":"Not found"})
+                if method == "HEAD":
+                    start_response("200 OK",headers+[("Content-Type","image/png"),("Content-Length",str(len(content)))])
+                    return [b""]
+                return send(200,content,"image/png")
             if method == "GET" and path == "/healthz":
                 return send(200,{"status":"ok"})
             if method == "POST" and path == "/api/production/stripe/webhook":
