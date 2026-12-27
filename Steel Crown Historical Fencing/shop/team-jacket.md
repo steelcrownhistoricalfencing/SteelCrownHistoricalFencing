@@ -8,7 +8,8 @@ hide:
 
 <div class="sc-shop sc-product-page" data-sc-shop data-product="team-jacket" data-price-cents="6900" data-preview-api="https://steel-crown-printful-preview.onrender.com" markdown="0">
   <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Team Jacket</span><a class="sc-cart-link" href="../cart/">Cart <span data-cart-count>0</span></a></nav>
-  <p class="sc-shop-notice"><strong>Test store</strong> · No real payments or shipments.</p>
+  <p class="sc-shop-notice" data-test-shop-notice><strong>Test store</strong> · No real payments or shipments.</p>
+  <p class="sc-shop-notice" data-live-shop-notice hidden><strong>Preview only.</strong> Jacket ordering is not available yet.</p>
   <div class="sc-shop-grid">
     <section class="sc-shop-gallery" aria-label="Jacket photography">
       <div class="sc-shop-stage">
@@ -61,6 +62,7 @@ hide:
           <span>Merchandise subtotal</span><strong data-subtotal>$69.00</strong>
         </div>
         <button type="submit" class="sc-shop-test-button" disabled>Add to test cart</button>
+        <p class="sc-order-note" data-jacket-preview-note hidden>Customize and preview your jacket. Purchasing will be enabled after production approval.</p>
         <p class="sc-order-note" data-order-note>Test cart only. Shipping and taxes are not included.</p>
         <p class="sc-order-note sc-cart-error" data-cart-error role="alert" hidden></p>
         <div class="sc-shop-test-result" role="status" aria-live="polite" hidden>

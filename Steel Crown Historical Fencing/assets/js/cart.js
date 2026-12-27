@@ -1,4 +1,4 @@
-/* Tab-scoped test cart. Stripe payment details never enter this script. */
+/* Tab-scoped carts. Live black hats are isolated from sandbox previews. */
 (() => {
   "use strict";
   const api="https://steel-crown-printful-preview.onrender.com";
@@ -18,7 +18,25 @@
       event.preventDefault();event.stopImmediatePropagation();location.assign(target.href);
     }
   },true);
-  const cartKey="sc_cart_v1", attemptKey="sc_attempt_v1";
+  const cartKey="sc_cart_v1", attemptKey="sc_attempt_v1", liveKey="sc_live_cart_v1";
+  let liveReady=false, availabilityPromise;
+  function readLive(){
+    try {const n=Number(sessionStorage.getItem(liveKey)||0);return Number.isInteger(n)&&n>=0&&n<=5?n:0;}
+    catch(_){return 0;}
+  }
+  function writeLive(n){
+    if(!Number.isInteger(n)||n<0||n>5)throw Error("Maximum 5 black hats per order. Review your cart.");
+    try{sessionStorage.setItem(liveKey,String(n));}catch(_){throw Error("Your browser blocked the cart. Enable session storage to continue.");}
+    updateCount();
+  }
+  function addLive(n){if(!liveReady||!Number.isInteger(n)||n<1)throw Error("Live checkout is unavailable. Refresh and try again.");writeLive(readLive()+n);}
+  function setLiveReady(ready){liveReady=ready===true;updateCount();}
+  function checkLiveAvailability(){
+    if(!availabilityPromise)availabilityPromise=fetch(api+"/api/live-hats/config",{cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"})
+      .then(r=>r.ok?r.json():null).then(cfg=>{setLiveReady(cfg?.available===true);return liveReady;})
+      .catch(()=>false).finally(()=>{availabilityPromise=null;});
+    return availabilityPromise;
+  }
   const money=cents=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(cents/100);
   const total=items=>items.reduce((sum,line)=>sum+prices[line.product]*line.quantity,0);
   const count=items=>items.reduce((sum,line)=>sum+line.quantity,0);
@@ -35,7 +53,7 @@
     } catch (_) { return []; }
   }
   function updateCount() {
-    for (const badge of document.querySelectorAll("[data-cart-count]")) badge.textContent=String(count(read()));
+    for (const badge of document.querySelectorAll("[data-cart-count]")) badge.textContent=String(liveReady||readLive()>0?readLive():count(read()));
   }
   function write(items, preserveAttempt=false) {
     try { sessionStorage.setItem(cartKey,JSON.stringify(items)); if(!preserveAttempt)sessionStorage.removeItem(attemptKey); }
@@ -56,7 +74,7 @@
     if (count(items)>20) throw new Error("The test cart supports up to 20 items.");
     write(items);
   }
-  window.SteelCrownCart={add};
+  window.SteelCrownCart={add,addLive,setLiveReady};
   async function request(path,body) {
     const opts={cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"};
     if (body!==undefined) Object.assign(opts,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -80,7 +98,46 @@
   function linkTo(item) {
     const a=element("a",null,titles[item.product]);a.href=base+item.product+"/";return a;
   }
-  function initCart(root) {
+  function initLiveCart(root,available){
+    const list=root.querySelector("[data-cart-items]"),next=root.querySelector("[data-cart-next]"),status=root.querySelector("[data-quote-status]");
+    root.querySelector("[data-cart-test-notice]").hidden=true;
+    root.querySelector("[data-cart-live-notice]").hidden=false;
+    root.querySelector("[data-test-cart-shipping-note]").hidden=true;
+    root.querySelector("[data-live-cart-shipping-note]").hidden=false;
+    root.querySelector("[data-shipping-form]").hidden=true;
+    function render(){
+      const qty=readLive();list.replaceChildren();next.hidden=true;
+      root.querySelector("[data-cart-description]").textContent=qty+" "+(qty===1?"item":"items");
+      root.querySelector("[data-cart-total]").textContent=money(qty*prices["dad-hat"]);
+      status.textContent="";
+      if(!qty){
+        const empty=element("div","sc-cart-empty");
+        empty.append(element("h2",null,"Your cart is empty"),element("p",null,"Add a black Steel Crown dad hat to get started."));
+        const a=element("a","sc-checkout-action","Shop hats");a.href=base+"dad-hat/";empty.append(a);list.append(empty);return;
+      }
+      const row=element("article","sc-cart-row"),photo=element("img","sc-cart-thumb");
+      photo.src="/assets/shop/dad-hat-black-left-front.webp";photo.alt="Black Steel Crown dad hat";photo.width=140;photo.height=140;
+      const info=element("div","sc-cart-info"),heading=element("h2");heading.append(linkTo({product:"dad-hat"}));
+      info.append(heading,element("p","sc-cart-spec","Black · Adjustable"),element("p","sc-cart-unit",money(prices["dad-hat"])+" each"));
+      const controls=element("div","sc-cart-controls"),label=element("label","sc-cart-qty-label","Qty ");
+      const select=element("select","sc-cart-qty");select.setAttribute("aria-label","Quantity of black hats");
+      for(let n=1;n<=5;n++){const opt=element("option",null,String(n));opt.value=String(n);opt.selected=n===qty;select.append(opt);}
+      select.addEventListener("change",()=>{try{writeLive(Number(select.value));render();}catch(e){select.value=String(qty);status.textContent=e.message;}});
+      const remove=element("button","sc-cart-remove","Remove");remove.type="button";remove.setAttribute("aria-label","Remove black hats");
+      remove.addEventListener("click",()=>{try{writeLive(0);render();}catch(e){status.textContent=e.message;}});
+      label.append(select);controls.append(label,remove);info.append(controls);
+      row.append(photo,info,element("strong","sc-cart-line-total",money(qty*prices["dad-hat"])));list.append(row);
+      next.textContent="Continue to checkout";
+      next.href=api+"/shop/black-hat?quantity="+qty;
+      next.hidden=!available;
+      if(!available)status.textContent="Live checkout is temporarily unavailable. Your cart is saved in this tab.";
+    }
+    render();
+  }
+  async function initCart(root) {
+    const available=await checkLiveAvailability();
+    if(!root.isConnected)return;
+    if(available||readLive()>0){initLiveCart(root,available);return;}
     let revision=0;
     const list=root.querySelector("[data-cart-items]"), next=root.querySelector("[data-cart-next]"),
       status=root.querySelector("[data-quote-status]");
@@ -346,6 +403,9 @@
     });
   }
   function init() {
+    if(new URLSearchParams(location.search).get("clear_live_cart")==="1"){
+      try{writeLive(0);const url=new URL(location.href);url.searchParams.delete("clear_live_cart");history.replaceState(history.state,"",url);}catch(_){}
+    }
     updateCount();
     const checkout=document.querySelector("[data-sc-checkout]");
     if(!checkout)clearEmbedded();

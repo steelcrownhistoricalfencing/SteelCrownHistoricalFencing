@@ -28,7 +28,7 @@ class PublicTests(unittest.TestCase):
                                                            subtotal=2700,shipping=509,tax=265,total=3474)
         self.clock=1700000000
         self.public=PublicHats(self.runtime,Mock(),clock=lambda:self.clock,producer=self.producer)
-        self.fields={"color":"Black","name":"Example Buyer","email":"example@example.invalid","line1":"123 Example Street","line2":"",
+        self.fields={"color":"Black","quantity":"1","name":"Example Buyer","email":"example@example.invalid","line1":"123 Example Street","line2":"",
                      "city":"Charlotte","state":"NC","postal_code":"28202"}
 
     def request(self,path=CHECKOUT_PATH,method="GET",fields=None,origin=ORIGIN,query=""):
@@ -43,6 +43,7 @@ class PublicTests(unittest.TestCase):
     def token(self):
         r,b=self.request()
         self.assertTrue(r["status"].startswith("200"),b)
+        self.assertEqual(r["headers"]["Referrer-Policy"],"same-origin")
         return re.search(r'name="csrf" value="([^"]+)"',b)[1]
 
     def test_gate_requires_switch_and_healthy_queue(self):
@@ -95,6 +96,19 @@ class PublicTests(unittest.TestCase):
         self.env["SHOP_LIVE_PUBLIC_HATS"]="disabled"
         r,b=self.request(path=STATUS_PATH,query="token="+status_token)
         self.assertTrue(r["status"].startswith("200"))
+
+    def test_cart_quantity_signed_and_validated(self):
+        r,b=self.request(query="quantity=3")
+        self.assertIn("3 × Black dad hat · $81.00",b)
+        token=re.search(r'name="csrf" value="([^"]+)"',b)[1]
+        r,b=self.request(method="POST",fields={**self.fields,"csrf":token,"quantity":"2"})
+        self.assertTrue(r["status"].startswith("403"))
+        r,b=self.request(method="POST",fields={**self.fields,"csrf":token,"quantity":"3"})
+        self.assertTrue(r["status"].startswith("200"),b)
+        self.assertEqual(self.producer.return_value.create.call_args.args[0],[{"product":"dad-hat","color":"Black","quantity":3}])
+        self.assertEqual(r["headers"]["Referrer-Policy"],"no-referrer")
+        r,b=self.request(query="quantity=9")
+        self.assertTrue(r["status"].startswith("400"))
 
     def test_global_cap_and_replay(self):
         slots=PublicSlots(self.ledger)
