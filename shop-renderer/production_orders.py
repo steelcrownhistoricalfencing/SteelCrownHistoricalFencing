@@ -21,6 +21,7 @@ from shipping import full_destination, HAT_EXTERNAL_ID, HAT_VARIANTS, METHOD
 from draft_ledger import DraftLedger, DraftObservation, LookupUnavailable
 from confirmation_ledger import ConfirmationLedger
 from production_preflight import ProductionHold, verify_production_contribution
+from standard_jacket import PRODUCT_ID as JACKET_PRODUCT_ID, FILES as JACKET_FILES, is_jacket, approved_jacket_items, order_item_matches, jacket_quote
 
 CREATE = "/orders?confirm=false&update_existing=false"
 ORDER_ACCESS = "/orders?limit=1"
@@ -111,7 +112,7 @@ class PrintfulProduction:
     def _call(self, method, path, payload=None):
         self._enabled()
         # No arbitrary paths, destinations or order modifications.
-        allowed = ((method == "GET" and (path in {"/store/products/@" + HAT_EXTERNAL_ID, ORDER_ACCESS}
+        allowed = ((method == "GET" and (path in {"/store/products/@" + HAT_EXTERNAL_ID, ORDER_ACCESS, f"/store/products/{JACKET_PRODUCT_ID}"}
                     or re.fullmatch(r"/orders/@sc-[0-9a-f]{24}", path)))
                    or (method == "POST" and path in {CREATE, "/orders/estimate-costs"})
                    or (method == "POST" and re.fullmatch(r"/orders/[1-9][0-9]{0,14}/confirm",path)))
@@ -158,6 +159,9 @@ class PrintfulProduction:
 
     def product(self):
         return self._call("GET","/store/products/@" + HAT_EXTERNAL_ID)
+
+    def jacket_product(self):
+        return self._call("GET",f"/store/products/{JACKET_PRODUCT_ID}")
 
     def verify_order_access(self):
         rows = self._call("GET", ORDER_ACCESS)
@@ -224,8 +228,9 @@ def build_payload(plan, catalog, approved):
             or not isinstance(plan.shipping,str) or not METHOD.fullmatch(plan.shipping)
             or type(plan.shipping_cents) is not int or plan.shipping_cents <= 0):
         hold("Live signed checkout or shipping method is invalid.")
-    quote = cart_quote(plan.lines)
-    items = approved_items(quote,catalog,approved)
+    jacket = is_jacket(plan.lines)
+    quote = jacket_quote(plan.lines) if jacket else cart_quote(plan.lines)
+    items = approved_jacket_items(quote,catalog) if jacket else approved_items(quote,catalog,approved)
     details = session["collected_information"]["shipping_details"]
     name = details["name"]
     if not isinstance(name,str) or not 1 <= len(name.strip()) <= 160 or any(ord(c)<32 for c in name):
@@ -252,6 +257,13 @@ def order_matches(order, payload, approved, store_id, *, check_stock=True):
             return False
         if any(order["recipient"].get(key) for key in ("company","email","phone")):
             return False
+        # The jacket uses Printful-generated immutable six-panel file IDs,
+        # never the hat's embroidery manifest or a browser-supplied URL.
+        from standard_jacket import VARIANTS
+        jacket_ids={sid for _,sid in VARIANTS.values()}
+        if any(line.get("sync_variant_id") in jacket_ids for line in payload["items"]):
+            return (len(payload["items"])==len(order["items"])==1
+                    and order_item_matches(order["items"][0],payload["items"][0],check_stock))
         expected = Counter()
         for line in payload["items"]:
             expected[line["sync_variant_id"]] += line["quantity"]
@@ -308,9 +320,13 @@ class ProductionWorker:
         plan=self.trusted_plan(sid)
         if not isinstance(plan,VerifiedPlan) or plan.session.get("id") != sid:
             hold("Live session identity changed.")
-        payload,quote=build_payload(plan,self.provider.product(),self.approved)
+        jacket=is_jacket(plan.lines)
+        if jacket and not getattr(self.provider,"env",{}).get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled":
+            hold("Standard jacket fulfillment is not released.")
+        catalog=self.provider.jacket_product() if jacket else self.provider.product()
+        payload,quote=build_payload(plan,catalog,self.approved)
         data={"payload":payload,"subtotal":quote["total"],"shipping":plan.shipping_cents,
-              "approval":{k:vars(v) for k,v in self.approved.items()}}
+              "approval":JACKET_FILES if jacket else {k:vars(v) for k,v in self.approved.items()}}
         fingerprint=hmac.new(self.secret,json.dumps(data,sort_keys=True,separators=(",",":")).encode(),
                              hashlib.sha256).hexdigest()
         return plan,payload,quote,fingerprint
