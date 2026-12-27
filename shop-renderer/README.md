@@ -453,3 +453,19 @@ queue exceptions for owner resolution; verify real provider response contracts,
 working capital, tax/fee coverage, order confirmation/tracking and customer
 policies; perform one separately authorized controlled real order before public
 launch. No jacket production file or physical sample is approved by this change.
+
+Owner pilot: `/owner/live-pilot` is independently protected by owner sign-in,
+same-origin POST and a keyed CSRF token. It requires
+`SHOP_LIVE_OWNER_PILOT=enabled` **in addition to** all four existing live
+release gates and a successfully started production runtime. Do not enable
+until the dedicated production token, verified sample manifest, active
+Stripe webhook, real provider API contract and mounted ledger are verified.
+This route allows one approved hat, a US shipping address, a receipt email
+and a total no greater than USD 60. Stripe Elements receives payment
+details directly. The owner sees the total including shipping and tax before
+confirming. The durable production ledger permits only one session reservation
+even across redeploys. An ambiguous attempt remains locked; reconcile its
+Stripe and Printful state before any operator-controlled recovery. A browser
+return is not proof of payment: the signed webhook and independent queue
+determine fulfillment status. No public checkout route is released by this
+change, and no physical sample is approved by it.
