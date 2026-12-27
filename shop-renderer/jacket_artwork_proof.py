@@ -180,17 +180,27 @@ def build_proof(template, prints, refs, front_source, back_source, name):
     if set(refs) != set(PANEL_SPECS):
         refuse("All six jacket panels are required for review.")
     # One full-resolution image at a time; the 512 MiB production service
-    # also hosts checkout and webhook workers. Do not retain panel canvases.
+    # also hosts checkout and webhook workers. Explicitly close image cores:
+    # Pillow's context manager alone only manages the associated file.
     results = {}
-    with front_candidate(front_source, decode(refs["front"])) as front:
+    front = front_candidate(front_source, decode(refs["front"]))
+    try:
         results["front"] = encode(front)
+    finally:
+        front.close()
     blank_bytes = build_back_candidate(back_source, "")
-    with Image.open(io.BytesIO(blank_bytes)) as back_blank:
+    back_blank = Image.open(io.BytesIO(blank_bytes))
+    try:
         verify_visual_match(back_blank, decode(refs["back"]))
+    finally:
+        back_blank.close()
     results["back"] = build_back_candidate(back_source,name) if name else blank_bytes
     for p in ("sleeve_right","sleeve_left","details"):
-        with solid_black_candidate(p,decode(refs[p])) as panel:
+        panel = solid_black_candidate(p,decode(refs[p]))
+        try:
             results[p] = encode(panel)
+        finally:
+            panel.close()
     label = decode(refs["label_inside"])
     if label.size != PANEL_SPECS["label_inside"]:
         refuse("Native inside label artwork is not provided at its specified resolution.")
