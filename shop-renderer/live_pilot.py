@@ -81,14 +81,14 @@ def form_page(user, owner, colors):
         '<button class="primary">Calculate total and open checkout</button></form></article>')
 
 
-def payment_page(result, pk, nonce):
+def payment_page(result, pk, nonce, *, public=False, return_path=PATH):
     totals = "".join(f'<li>{label}: <strong>{dollars(result[key])}</strong></li>'
                      for key,label in (("subtotal","Hat"),("shipping","Shipping"),("tax","Sales tax"),("total","Total")))
     # Only Stripe-hosted fields receive card data. No form submission to our backend.
-    return page('<p class="banner">This is a real purchase. Check the total below before paying. '
+    content = ('<p class="banner">Check the total below before paying. '
                 'Do not reload or leave this payment page until the payment finishes.</p>'
                 f'<article><ul>{totals}</ul><form id="pay" method="post">'
-                f'<div id="payment-element" data-publishable="{esc(pk)}" data-client-secret="{esc(result["client_secret"])}"></div>'
+                f'<div id="payment-element" data-publishable="{esc(pk)}" data-client-secret="{esc(result["client_secret"])}" data-return="{esc(return_path)}"></div>'
                 '<p id="notice" role="status" aria-live="polite">Loading secure payment fields…</p>'
                 f'<button id="pay-button" type="submit" class="primary" disabled>Pay {dollars(result["total"])}</button></form></article>'
                 f'<script nonce="{nonce}" src="https://js.stripe.com/endive/stripe.js"></script>'
@@ -106,9 +106,9 @@ def payment_page(result, pk, nonce):
      if(result.type==="error"){
        notice.textContent=result.error.message || "Payment could not be confirmed.";
        btn.disabled=false;
-     }else{ location.replace("/owner/live-pilot"); }
+     }else{ location.replace(el.dataset.return); }
    }catch(e){
-     notice.textContent="Payment status is uncertain. Do not start another checkout; return to the pilot status page.";
+     notice.textContent="Payment status is uncertain. Do not start another checkout; return to the order status page.";
    }
  });
  function update(){ if(ready && actions){btn.disabled=false;notice.textContent="Enter your payment details.";} }
@@ -124,6 +124,10 @@ def payment_page(result, pk, nonce):
  }catch(e){notice.textContent="Secure payment fields could not load. No new checkout will be created.";}
 })();
 </script>""")
+    if public:
+        return document("Secure checkout", '<p class="brand">STEEL CROWN</p><h1>Secure checkout</h1>' + content
+                        + f'<nav><a href="{esc(return_path)}">Check order status</a> · <a href="https://steelcrownhistoricalfencing.com/shop/">Return to shop</a></nav>')
+    return page(content)
 
 
 class LivePilot:

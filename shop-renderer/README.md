@@ -469,3 +469,20 @@ Stripe and Printful state before any operator-controlled recovery. A browser
 return is not proof of payment: the signed webhook and independent queue
 determine fulfillment status. No public checkout route is released by this
 change, and no physical sample is approved by it.
+
+#### Public black hat release
+The owner may explicitly authorize a limited public release instead of the private
+pilot. Set `SHOP_LIVE_PUBLIC_HATS=enabled` only after the live account, Stripe
+tax, webhook, production token, sample and persistent ledger checks above pass.
+Disable the separate owner pilot when releasing publicly. The public route is
+`/shop/black-hat`; the storefront checks `/api/live-hats/config` before
+showing the purchase button. One black hat per checkout, US addresses only,
+USD 27 plus verified shipping and tax, maximum USD 60. No grey or jacket
+production is enabled. The backend checks cost and signed payment independently
+before committing fulfillment. Public checkouts have signed short-lived form
+tokens, durable replay protection, and global hourly and daily limits.
+New sales pause if the durable queue has an order needing manual review or
+reconciliation. A customer can bookmark their private status URL for tracking;
+Stripe receives the receipt email. Shipment notification email is not implemented.
+The first real purchase remains an end-to-end production verification; do not
+claim actual paid fulfillment is verified before it occurs.
