@@ -19,7 +19,7 @@ from production_payment import hat_quote, hold, require, sign_checkout_plan
 from production_preflight import ProductionHold
 from shipping import METHOD, full_destination
 
-RETURN_URL = "https://steelcrownhistoricalfencing.com/shop/checkout/?session_id={CHECKOUT_SESSION_ID}"
+RETURN_URL = "https://steel-crown-printful-preview.onrender.com/owner/live-pilot"
 
 def _shipping_address(address):
     dest = full_destination(address)
@@ -32,7 +32,7 @@ class ProductionCheckout:
         self.env = os.environ if env is None else env
         self.clock = clock
 
-    def create(self, lines, recipient_name, recipient_address):
+    def create(self, lines, recipient_name, recipient_address, *, customer_email=None, max_total=None):
         """Return a client secret only after a locked, taxed shipping quote verifies.
 
         The caller must enforce origin, rate limits, request size and owner-pilot
@@ -45,7 +45,12 @@ class ProductionCheckout:
         require(isinstance(recipient_name, str) and 1 <= len(recipient_name.strip()) <= 160
                 and all(ord(c) >= 32 and ord(c) != 127 for c in recipient_name),
                 "Recipient name is invalid.")
-        sid = None
+        require(customer_email is None or (isinstance(customer_email,str)
+                and len(customer_email) <= 254 and re.fullmatch(r"[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+\.[^\s@\x00-\x1f\x7f]+",customer_email) is not None),
+                "Enter a valid email address.")
+        require(max_total is None or (type(max_total) is int and max_total > 0),
+                "Invalid pilot limit.")
+        sid, api, released = None, None, False
         try:
             quote = hat_quote(lines)
             address = _shipping_address(recipient_address)
@@ -72,7 +77,9 @@ class ProductionCheckout:
             gross = subtotal + amount
             require(gross - total - card_fee_estimate(gross) - (gross + 99)//100 - 100 > 0,
                     "Projected contribution is insufficient.")
+            require(max_total is None or gross <= max_total, "Pilot spending limit exceeded.")
             fields = {"mode": "payment", "ui_mode": "elements",
+                      "integration_identifier": "live_hat_elements_lzqmnxpr",
                       "return_url": RETURN_URL,
                       "allowed_payment_method_types": ["card"],
                       "adaptive_pricing": {"enabled": False},
@@ -86,6 +93,8 @@ class ProductionCheckout:
                           "tax_behavior": "exclusive", "tax_code": "txcd_92010001"}}],
                       "expires_at": int(self.clock()) + 3600,
                       "line_items": [{"price": self.reader.hat_price, "quantity": quote["count"]}]}
+            if customer_email is not None:
+                fields["customer_email"] = customer_email
             api = self.reader.client.v1.checkout.sessions
             nonce = uuid.uuid4().hex
             session = api.create(fields, {"idempotency_key": "sc-live-hat-" + nonce}).to_dict()
@@ -123,12 +132,23 @@ class ProductionCheckout:
                     and updated["total_details"]["amount_shipping"] == amount
                     and updated["amount_total"] == gross + tax,
                     "Live tax and shipping totals could not be verified.")
+            require(max_total is None or updated["amount_total"] <= max_total,
+                    "Pilot spending limit exceeded.")
             secret = updated["client_secret"]
             require(isinstance(secret, str) and secret.startswith(sid + "_secret_"),
                     "Live checkout secret was not verified.")
+            released = True
             return {"session_id": sid, "client_secret": secret, "shipping": amount,
                     "subtotal": subtotal, "tax": tax, "total": updated["amount_total"]}
         except ProductionHold:
             raise
         except (stripe.StripeError, CheckoutError, KeyError, TypeError, ValueError, AttributeError, IndexError, OSError):
             hold("Live checkout could not be safely prepared.")
+        finally:
+            # Never expose a failed or over-limit session to the browser.
+            # An ambiguous expiration still leaves the pilot slot locked.
+            if not released and api is not None and isinstance(sid,str) and LIVE_SESSION.fullmatch(sid):
+                try:
+                    api.expire(sid)
+                except Exception:
+                    pass
