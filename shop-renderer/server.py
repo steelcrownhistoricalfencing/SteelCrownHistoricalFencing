@@ -23,6 +23,7 @@ from owner_review import OwnerReview, PATH as OWNER_PATH, ARTWORK_PATH, LIVE_REA
 from artwork_store import ArtworkStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 from production_runtime import ProductionRuntime
+from live_pilot import LivePilot, PATH as LIVE_PILOT_PATH
 
 LOG = logging.getLogger("gunicorn.error")
 LIVE_RUNTIME = ProductionRuntime()
@@ -597,11 +598,14 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
     shipping = shipping or ShippingQuotes(renderer)
     owner = owner or OwnerReview(checkout, renderer)
     production = production or ProductionRuntime()
+    pilot = LivePilot(owner, production, shipping)
     checkout.automatic_review = owner.auto_process
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
         path = environ.get("PATH_INFO","")
+        if path == LIVE_PILOT_PATH:
+            return pilot.handle(environ, start_response)
         if path in {OWNER_PATH, ARTWORK_PATH, LIVE_READINESS_PATH}:
             return owner.handle(environ, start_response)
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options","nosniff"),
