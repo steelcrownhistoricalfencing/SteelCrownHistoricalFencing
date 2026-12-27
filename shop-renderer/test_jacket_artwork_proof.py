@@ -40,11 +40,11 @@ class JacketArtworkProofTests(unittest.TestCase):
                 verify_specs(t,p)
 
     def test_front_uses_original_not_enlarged_reference(self):
-        original = Image.new("RGBA",(3000,3000))
-        ImageDraw.Draw(original).rectangle((750,1200,2250,1800),fill=(182,182,182,255))
+        original = Image.new("RGBA",(3000,2143))
+        ImageDraw.Draw(original).rectangle((750,500,2250,1560),fill=(182,182,182,255))
         source=png(original)
-        ref=Image.new("RGB",(930,1080))
-        ImageDraw.Draw(ref).rectangle((550,220,625,250),fill=(182,182,182))
+        ref=Image.new("RGB",(1722,2000))
+        ImageDraw.Draw(ref).rectangle((1064,695,1326,880),fill=(182,182,182))
         with patch("jacket_artwork_proof.FRONT_SOURCE_SHA256",hashlib.sha256(source).hexdigest()):
             rendered=front_candidate(source,ref)
             self.assertEqual(rendered.size,PANEL_SPECS["front"])
