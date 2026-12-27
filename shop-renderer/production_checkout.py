@@ -1,8 +1,8 @@
-"""Private, explicitly released live Checkout Session producer for approved hats.
+"""Explicitly released live Checkout Session producer for approved hats.
 
 Stripe Elements is required for server-only shipping detail updates. Do not
-expose a checkout route until the Elements frontend, signed webhook, durable
-worker, and owner pilot have been verified. No placeholder shipping options.
+expose a checkout route until the Elements frontend, signed webhook, and durable
+worker have been verified. No placeholder shipping options.
 """
 import hmac
 import os
@@ -20,6 +20,7 @@ from production_preflight import ProductionHold
 from shipping import METHOD, full_destination
 
 RETURN_URL = "https://steel-crown-printful-preview.onrender.com/owner/live-pilot"
+PUBLIC_RETURN = re.compile(r"https://steel-crown-printful-preview\.onrender\.com/shop/hat-order\?token=[0-9a-f]{32}\.[0-9a-f]{64}")
 
 def _shipping_address(address):
     dest = full_destination(address)
@@ -32,11 +33,11 @@ class ProductionCheckout:
         self.env = os.environ if env is None else env
         self.clock = clock
 
-    def create(self, lines, recipient_name, recipient_address, *, customer_email=None, max_total=None):
+    def create(self, lines, recipient_name, recipient_address, *, customer_email=None, max_total=None, return_url=RETURN_URL):
         """Return a client secret only after a locked, taxed shipping quote verifies.
 
-        The caller must enforce origin, rate limits, request size and owner-pilot
-        authentication before calling this private method. It must never log
+        The caller must enforce origin, rate limits, request size and either owner authentication or a signed public
+        checkout capability before calling this private method. It must never log
         the returned client secret or address.
         """
         require(self.env.get("SHOP_LIVE_CHECKOUT") == "enabled"
@@ -50,6 +51,8 @@ class ProductionCheckout:
                 "Enter a valid email address.")
         require(max_total is None or (type(max_total) is int and max_total > 0),
                 "Invalid pilot limit.")
+        require(return_url == RETURN_URL or (isinstance(return_url,str) and PUBLIC_RETURN.fullmatch(return_url) is not None),
+                "Invalid checkout return URL.")
         sid, api, released = None, None, False
         try:
             quote = hat_quote(lines)
@@ -80,7 +83,7 @@ class ProductionCheckout:
             require(max_total is None or gross <= max_total, "Pilot spending limit exceeded.")
             fields = {"mode": "payment", "ui_mode": "elements",
                       "integration_identifier": "live_hat_elements_lzqmnxpr",
-                      "return_url": RETURN_URL,
+                      "return_url": return_url,
                       "allowed_payment_method_types": ["card"],
                       "adaptive_pricing": {"enabled": False},
                       "allow_promotion_codes": False,
@@ -95,6 +98,7 @@ class ProductionCheckout:
                       "line_items": [{"price": self.reader.hat_price, "quantity": quote["count"]}]}
             if customer_email is not None:
                 fields["customer_email"] = customer_email
+                fields["payment_intent_data"] = {"receipt_email": customer_email}
             api = self.reader.client.v1.checkout.sessions
             nonce = uuid.uuid4().hex
             session = api.create(fields, {"idempotency_key": "sc-live-hat-" + nonce}).to_dict()

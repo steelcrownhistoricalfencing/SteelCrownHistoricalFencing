@@ -24,6 +24,7 @@ from artwork_store import ArtworkStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 from production_runtime import ProductionRuntime
 from live_pilot import LivePilot, PATH as LIVE_PILOT_PATH
+from public_hats import PublicHats, CHECKOUT_PATH, STATUS_PATH, CONFIG_PATH
 
 LOG = logging.getLogger("gunicorn.error")
 LIVE_RUNTIME = ProductionRuntime()
@@ -599,11 +600,14 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
     owner = owner or OwnerReview(checkout, renderer)
     production = production or ProductionRuntime()
     pilot = LivePilot(owner, production, shipping)
+    public_hats = PublicHats(production, shipping)
     checkout.automatic_review = owner.auto_process
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
         path = environ.get("PATH_INFO","")
+        if path in {CHECKOUT_PATH, STATUS_PATH}:
+            return public_hats.handle(environ,start_response)
         if path == LIVE_PILOT_PATH:
             return pilot.handle(environ, start_response)
         if path in {OWNER_PATH, ARTWORK_PATH, LIVE_READINESS_PATH}:
@@ -631,6 +635,8 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
                 code, data = production.webhook(environ["wsgi.input"].read(length),
                                                 environ.get("HTTP_STRIPE_SIGNATURE",""))
                 return send(code,data)
+            if method == "GET" and path == CONFIG_PATH:
+                return send(200,{"available":public_hats.ready()})
             if method == "GET" and path == "/api/config":
                 return send(200,{"connected":renderer.available(),
                                  "personalized_sizes":personalized_sizes(),
