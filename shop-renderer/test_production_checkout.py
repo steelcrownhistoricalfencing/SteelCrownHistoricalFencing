@@ -24,6 +24,8 @@ class Sessions:
         return Result({"id":SID,"livemode":True,"status":"open","payment_status":"unpaid",
           "ui_mode":"elements","permissions":{"update_shipping_details":"server_only"},
           "amount_subtotal":2700})
+    def expire(self, sid):
+        self.calls.append(("expire", sid))
     def update(self, sid, fields, options):
         self.calls.append(("update", deepcopy(fields)))
         assert sid == SID
@@ -92,6 +94,13 @@ class ProducerTests(unittest.TestCase):
             with self.subTest(change=change):
                 self.sessions.change=change
                 with self.assertRaises(ProductionHold): self.create()
+    def test_pilot_cap_and_email(self):
+        producer=ProductionCheckout(self.reader,self.remote,self.shipping,self.approved,env=self.env)
+        with self.assertRaises(ProductionHold):
+            producer.create(HATS,"Example Buyer",ADDRESS,customer_email="buyer@example.invalid",max_total=3300)
+        self.assertEqual(self.sessions.calls[-1],("expire",SID))
+        self.assertEqual(self.sessions.calls[0][1]["customer_email"],"buyer@example.invalid")
+        self.assertEqual(producer.create(HATS,"Example Buyer",ADDRESS,max_total=6000)["total"],3409)
     def test_jacket_rejected_before_any_stripe_call(self):
         with self.assertRaises(ProductionHold):
             self.create([{"product":"team-jacket","quantity":1,"size":"M","name":"","preview_id":""}])
