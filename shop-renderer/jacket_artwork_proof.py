@@ -10,12 +10,16 @@ import io
 from PIL import Image, ImageChops, ImageStat
 
 from checkout import CheckoutError
-from production_art import build_back_candidate, SOURCE_SIZE, DPI
+from production_art import build_back_candidate, DPI
 
 TEMPLATE_ID = 112524645
 TEMPLATE_REVISION = 1797969863
 VARIANTS = tuple(range(10877, 10884))
 FRONT_SOURCE_SHA256 = "17f827255c3a6ba95413d582e7cb7e89008cc38345d2e577fbb78ce0239c8337"
+FRONT_SOURCE_SIZE = (3000, 2143)
+# Authenticated template proof: visible crown bbox (1064,695,1327,881)
+# on its 1722x2000 reference panel.
+FRONT_TARGET = (1064/1722, 695/2000, 1327/1722, 881/2000)
 PANEL_SPECS = {
     "front": (4650, 5400), "back": (4650, 5400),
     "sleeve_right": (4650, 5400), "sleeve_left": (4650, 5400),
@@ -103,20 +107,25 @@ def verify_visual_match(candidate, reference):
         refuse("Full-resolution candidate does not match the saved template visually.")
 
 
-def front_candidate(source, reference):
+def front_from_measured_geometry(source, target=FRONT_TARGET):
+    """Rebuild the original crown at the verified measured dimensions.
+
+    The output is a candidate; compare it to the actual provider reference
+    with front_candidate before considering release.
+    """
     if hashlib.sha256(source).hexdigest() != FRONT_SOURCE_SHA256:
         refuse("Original crown artwork digest is not verified.")
     logo = decode(source)
-    if logo.size != SOURCE_SIZE or logo.mode != "RGBA":
+    if logo.size != FRONT_SOURCE_SIZE or logo.mode != "RGBA":
         refuse("Original crown artwork dimensions or transparency changed.")
-    source_box, dest_box = bbox(logo), bbox(reference)
-    if not source_box or not dest_box:
+    source_box = bbox(logo)
+    if not source_box:
         refuse("Crown artwork is missing.")
     w,h = PANEL_SPECS["front"]
     # Scale the original source down only. Measure the visible logo from the
     # provider reference, never use the reference pixels as the print source.
-    scale_x = (dest_box[2]-dest_box[0])*w/reference.width/(source_box[2]-source_box[0])
-    scale_y = (dest_box[3]-dest_box[1])*h/reference.height/(source_box[3]-source_box[1])
+    scale_x = (target[2]-target[0])*w/(source_box[2]-source_box[0])
+    scale_y = (target[3]-target[1])*h/(source_box[3]-source_box[1])
     if not 0 < scale_x <= 1 or not 0 < scale_y <= 1 or abs(scale_x/scale_y-1)>.035:
         refuse("Crown geometry does not match the original artwork.")
     scale = (scale_x+scale_y)/2
@@ -124,12 +133,24 @@ def front_candidate(source, reference):
     scaled_box = bbox(logo)
     if not scaled_box:
         refuse("Crown artwork is empty after scaling.")
-    left = round((dest_box[0]+dest_box[2])*w/(2*reference.width)-(scaled_box[0]+scaled_box[2])/2)
-    top = round((dest_box[1]+dest_box[3])*h/(2*reference.height)-(scaled_box[1]+scaled_box[3])/2)
+    left = round((target[0]+target[2])*w/2-(scaled_box[0]+scaled_box[2])/2)
+    top = round((target[1]+target[3])*h/2-(scaled_box[1]+scaled_box[3])/2)
     if not (0 <= left <= w-logo.width and 0 <= top <= h-logo.height):
         refuse("Crown placement exceeds the printfile.")
     result = Image.new("RGB",(w,h),(0,0,0))
     result.paste(logo,(left,top),logo)
+    return result
+
+
+def front_candidate(source, reference):
+    box = bbox(reference)
+    if not box:
+        refuse("Crown artwork is missing from the saved template.")
+    target = (box[0]/reference.width, box[1]/reference.height,
+              box[2]/reference.width, box[3]/reference.height)
+    if any(abs(actual-expected)>.006 for actual,expected in zip(target,FRONT_TARGET)):
+        refuse("Saved template crown placement has changed.")
+    result = front_from_measured_geometry(source)
     verify_visual_match(result, reference)
     return result
 
