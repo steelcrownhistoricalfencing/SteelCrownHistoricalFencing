@@ -1,6 +1,6 @@
 ---
 title: Cart
-description: Review your Steel Crown test cart.
+description: Review your Steel Crown cart.
 hide:
   - toc
   - navigation
@@ -9,7 +9,8 @@ hide:
 <div class="sc-shop sc-cart-page" data-sc-cart markdown="0">
   <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Cart</span></nav>
   <header class="sc-store-heading"><div><h1>Your cart</h1><p data-cart-description>Review your club apparel.</p></div><a href="../">Continue shopping →</a></header>
-  <p class="sc-shop-notice"><strong>Test store</strong> · No real charges, orders or shipments. Use fictional details during testing.</p>
+  <p class="sc-shop-notice" data-cart-test-notice><strong>Test store</strong> · No real charges, orders or shipments. Use fictional details during testing.</p>
+  <p class="sc-shop-notice" data-cart-live-notice hidden><strong>Live store</strong> · Black hats only. You will be charged when you confirm payment.</p>
   <div class="sc-cart-layout">
     <section class="sc-cart-items" aria-label="Cart items" data-cart-items><p>Loading your cart…</p></section>
     <aside class="sc-cart-summary" aria-label="Order summary">
@@ -28,8 +29,9 @@ hide:
         <p class="sc-cart-note" data-shipping-status role="status" aria-live="polite"></p>
         <div data-shipping-rates></div>
       </form>
-      <p class="sc-cart-note">Shipping rates shown here are estimates. Review the final test total at checkout. Sales tax is excluded.</p>
+      <p class="sc-cart-note" data-test-cart-shipping-note>Shipping rates shown here are estimates. Review the final test total at checkout. Sales tax is excluded.</p>
       <a class="sc-checkout-action" data-cart-next href="../checkout/" hidden>Continue to test checkout</a>
+      <p class="sc-cart-note" data-live-cart-shipping-note hidden>Actual Printful shipping and applicable sales tax calculated before payment.</p>
       <p class="sc-cart-note" data-quote-status role="status" aria-live="polite"></p>
     </aside>
   </div>
