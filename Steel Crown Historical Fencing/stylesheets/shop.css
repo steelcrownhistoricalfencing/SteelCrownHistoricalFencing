@@ -430,3 +430,5 @@
 .md-typeset .sc-shipping-form .sc-cart-note {margin:.25rem 0}
 .md-typeset .sc-shipping-option {padding:.25rem 0;border-top:1px solid var(--shop-line)}
 .md-typeset .sc-shipping-option .sc-cart-summary-row {border:0;padding:.25rem 0}
+
+.md-typeset a.sc-live-buy-button {display:block;text-align:center;text-decoration:none;color:#fff;}

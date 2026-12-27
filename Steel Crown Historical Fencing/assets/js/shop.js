@@ -248,7 +248,28 @@
       validate();form.inert=false;refreshOrder();connect();
     }
   }
-  if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",initShop,{once:true});
-  else initShop();
-  if (typeof document$!=="undefined" && typeof document$.subscribe==="function") document$.subscribe(initShop);
+  async function initLiveMerch() {
+    const notice=document.querySelector("[data-live-shop-notice]");
+    if(!notice || notice.dataset.liveChecked==="yes")return;
+    notice.dataset.liveChecked="yes";
+    try {
+      const r=await fetch("https://steel-crown-printful-preview.onrender.com/api/live-hats/config",
+        {cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
+      const config=r.ok?await r.json():null;
+      if(!config || config.available!==true || !notice.isConnected)return;
+      notice.hidden=false;
+      const testNotice=document.querySelector("[data-test-shop-notice]");
+      if(testNotice)testNotice.hidden=true;
+      const buy=document.querySelector("[data-live-hat-buy]");
+      if(buy){
+        buy.hidden=false;
+        const form=document.querySelector("[data-hat-test-form]");
+        if(form){form.hidden=true;form.inert=true;}
+      }
+    }catch(_){/* Keep test-only storefront if availability cannot be verified. */}
+  }
+  function initAll(){initShop();initLiveMerch();}
+  if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",initAll,{once:true});
+  else initAll();
+  if (typeof document$!=="undefined" && typeof document$.subscribe==="function") document$.subscribe(initAll);
 })();

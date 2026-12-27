@@ -8,7 +8,8 @@ hide:
 
 <div class="sc-shop sc-product-page" data-sc-shop data-product="dad-hat" data-price-cents="2700" markdown="0">
   <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Dad Hat</span><a class="sc-cart-link" href="../cart/">Cart <span data-cart-count>0</span></a></nav>
-  <p class="sc-shop-notice"><strong>Test store</strong> · No real payments or shipments.</p>
+  <p class="sc-shop-notice" data-test-shop-notice><strong>Test store</strong> · No real payments or shipments.</p>
+  <p class="sc-shop-notice" data-live-shop-notice hidden><strong>Available to order in black.</strong> The dark grey version is not yet available for purchase.</p>
   <div class="sc-shop-grid">
     <section class="sc-shop-gallery" aria-label="Hat photography">
       <div class="sc-shop-stage">
@@ -33,7 +34,12 @@ hide:
       <p class="sc-shop-product-description">A low-profile cotton cap with the Steel Crown emblem embroidered across the front. Relaxed fit, curved brim and an adjustable metal buckle.</p>
       <p class="sc-product-price">$27.00 <span>USD</span></p>
       <div class="sc-product-meta"><span>One size, adjustable</span><span>Made to order</span></div>
-      <form class="sc-shop-form" autocomplete="off" inert>
+      <div data-live-hat-buy hidden>
+        <p><strong>Black · One size · Adjustable</strong></p>
+        <p>One hat per order. Shipping and applicable sales tax calculated at checkout.</p>
+        <p><a class="sc-shop-test-button sc-live-buy-button" href="https://steel-crown-printful-preview.onrender.com/shop/black-hat">Buy black hat · $27.00</a></p>
+      </div>
+      <form class="sc-shop-form" data-hat-test-form autocomplete="off" inert>
         <fieldset class="sc-shop-field">
           <legend>Color: <span data-current-color>Black</span></legend>
           <div class="sc-color-options">
@@ -60,7 +66,7 @@ hide:
       <div class="sc-product-details">
         <details><summary>Fit &amp; sizing</summary><p>One adjustable size with a relaxed, low-profile crown and a metal buckle. Adjust the strap for a comfortable fit.</p></details>
         <details><summary>Fabric &amp; construction</summary><ul><li>100% chino cotton twill</li><li>Six-panel, unstructured cap with embroidered ventilation eyelets</li><li>Pre-curved brim and adjustable buckle closure</li><li>Flat embroidered Steel Crown emblem on the front</li></ul><p class="sc-detail-source">Specifications from <a href="https://www.printful.com/custom/hats/dad-hats/classic-dad-cap-yupoong-6245cm" target="_blank" rel="noopener noreferrer">Printful's product guide</a>. Follow the care label on the finished cap.</p></details>
-        <details><summary>Delivery</summary><p>Once checkout opens, shipping and delivery estimates will be calculated for your destination. The current product price is the listed retail price, before shipping and taxes.</p></details>
+        <details><summary>Delivery</summary><p>Made to order. Shipping is calculated for your US destination at checkout. The listed retail price excludes shipping and applicable taxes.</p></details>
       </div>
     </section>
   </div>
