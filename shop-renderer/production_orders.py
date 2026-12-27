@@ -23,6 +23,7 @@ from confirmation_ledger import ConfirmationLedger
 from production_preflight import ProductionHold, verify_production_contribution
 
 CREATE = "/orders?confirm=false&update_existing=false"
+ORDER_ACCESS = "/orders?limit=1"
 REF = re.compile(r"sc-[a-f0-9]{24}")
 LIVE_SESSION = re.compile(r"cs_live_[A-Za-z0-9]{10,200}")
 ID = re.compile(r"[1-9][0-9]{0,14}")
@@ -110,7 +111,7 @@ class PrintfulProduction:
     def _call(self, method, path, payload=None):
         self._enabled()
         # No arbitrary paths, destinations or order modifications.
-        allowed = ((method == "GET" and (path == "/store/products/@" + HAT_EXTERNAL_ID
+        allowed = ((method == "GET" and (path in {"/store/products/@" + HAT_EXTERNAL_ID, ORDER_ACCESS}
                     or re.fullmatch(r"/orders/@sc-[0-9a-f]{24}", path)))
                    or (method == "POST" and path in {CREATE, "/orders/estimate-costs"})
                    or (method == "POST" and re.fullmatch(r"/orders/[1-9][0-9]{0,14}/confirm",path)))
@@ -127,7 +128,8 @@ class PrintfulProduction:
                 if len(raw) > MAX_BODY:
                     raise ValueError()
                 result = json.loads(raw)
-                if response.status != 200 or result.get("code") != 200 or not isinstance(result.get("result"),dict):
+                if (response.status != 200 or result.get("code") != 200
+                        or not isinstance(result.get("result"),list if path == ORDER_ACCESS else dict)):
                     raise ValueError()
                 return result["result"]
         except HTTPError as exc:
@@ -140,7 +142,13 @@ class PrintfulProduction:
                     if (body.get("code") == 404 and isinstance(body.get("error"),dict)
                             and body["error"].get("reason") == "NotFound"
                             and isinstance(body["error"].get("message"),str)
-                            and re.search(r"\border\b",body["error"]["message"],re.I)):
+                            and (body["error"]["message"].casefold() == "order not found"
+                                 or (body["error"]["message"] == "Not Found"
+                                     and body.get("result") == "Not Found"))):
+                        # Printful v1 returns its documented generic 404 for
+                        # an absent external ID. Verify order-list access on
+                        # precisely the same store/token before trusting it.
+                        self.verify_order_access()
                         return None
                 except (OSError, ValueError, TypeError, AttributeError):
                     pass
@@ -150,6 +158,13 @@ class PrintfulProduction:
 
     def product(self):
         return self._call("GET","/store/products/@" + HAT_EXTERNAL_ID)
+
+    def verify_order_access(self):
+        rows = self._call("GET", ORDER_ACCESS)
+        if (len(rows) > 1 or any(not isinstance(row,dict) or not positive(row.get("id"))
+                                or str(row.get("store")) != self.store for row in rows)):
+            hold("Production order access could not be verified.")
+        return True
 
     def lookup(self, reference):
         if not isinstance(reference,str) or not REF.fullmatch(reference):

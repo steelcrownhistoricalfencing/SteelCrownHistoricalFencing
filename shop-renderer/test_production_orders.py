@@ -10,7 +10,7 @@ import json
 from draft_ledger import DraftLedger, LookupUnavailable
 from production_preflight import ProductionHold
 from production_orders import (ApprovedHat, PrintfulProduction, ProductionWorker,
-                               VerifiedPlan, design_signature, CREATE)
+                               VerifiedPlan, design_signature, CREATE, ORDER_ACCESS)
 from test_production_preflight import example
 
 SID = "cs_live_syntheticnotarealorder"
@@ -153,9 +153,13 @@ class Response(BytesIO):
 
 
 class FakeOpener:
-    def __init__(self):self.calls=[];self.error=None
+    def __init__(self):self.calls=[];self.error=None;self.list_response=b'{"code":200,"result":[]}'
     def open(self,req,timeout):
         self.calls.append((req.get_method(),req.full_url,req.data))
+        if req.full_url.endswith(ORDER_ACCESS):
+            if self.list_response is None:
+                raise HTTPError(req.full_url,403,"",{},BytesIO(b"{}"))
+            return Response(self.list_response)
         if self.error:raise self.error
         return Response(b'{"code":200,"result":{}}')
 
@@ -186,6 +190,19 @@ class TransportTests(unittest.TestCase):
         self.opener.error=HTTPError("https://api.printful.com/orders",404,"",{},BytesIO(
             b'{"code":404,"error":{"reason":"NotFound","message":"Order not found"}}'))
         self.assertIsNone(self.client.lookup("sc-"+"a"*24))
+
+    def test_exact_documented_generic_404_requires_verified_order_access(self):
+        def absent():
+            self.opener.error=HTTPError("https://api.printful.com/orders",404,"",{},BytesIO(
+                b'{"code":404,"result":"Not Found","error":{"reason":"NotFound","message":"Not Found"}}'))
+        absent()
+        self.assertIsNone(self.client.lookup("sc-"+"a"*24))
+        self.assertEqual(self.opener.calls[-1][1],"https://api.printful.com"+ORDER_ACCESS)
+        absent(); self.opener.list_response=None
+        with self.assertRaises(LookupUnavailable):self.client.lookup("sc-"+"a"*24)
+        absent(); self.opener.list_response=b'{"code":200,"result":[{"id":1,"store":999}]}'
+        with self.assertRaises(LookupUnavailable):self.client.lookup("sc-"+"a"*24)
+
 
 
 if __name__=="__main__":unittest.main()
