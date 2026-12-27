@@ -19,8 +19,9 @@ from PIL import Image, ImageDraw, ImageFont
 from checkout import Checkout, CheckoutError
 from shipping import ShippingQuotes
 from shipping_checkout import update_quote
-from owner_review import OwnerReview, PATH as OWNER_PATH, ARTWORK_PATH, LIVE_READINESS_PATH
+from owner_review import OwnerReview, PATH as OWNER_PATH, ARTWORK_PATH, FRONT_ARTWORK_PATH, LIVE_READINESS_PATH
 from artwork_store import ArtworkStore
+from jacket_proof_store import ProofStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 from production_runtime import ProductionRuntime
 from live_pilot import LivePilot, PATH as LIVE_PILOT_PATH
@@ -610,7 +611,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
             return public_hats.handle(environ,start_response)
         if path == LIVE_PILOT_PATH:
             return pilot.handle(environ, start_response)
-        if path in {OWNER_PATH, ARTWORK_PATH, LIVE_READINESS_PATH}:
+        if path in {OWNER_PATH, ARTWORK_PATH, FRONT_ARTWORK_PATH, LIVE_READINESS_PATH}:
             return owner.handle(environ, start_response)
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options","nosniff"),
                    ("Referrer-Policy","no-referrer")]
@@ -626,6 +627,10 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
             start_response(f"{code} {phrases[code]}",headers+[("Content-Type",content),("Content-Length",str(len(body)))])
             return [body]
         try:
+            proof_url = re.fullmatch(r"/jacket-proof/([0-9a-f]{64})/([a-z_]+)\.png",path)
+            if method == "GET" and proof_url:
+                content = ProofStore(renderer.artwork_store.directory).read(proof_url[1],proof_url[2])
+                return send(200,content,"image/png") if content is not None else send(404,{"error":"Not found"})
             if method == "GET" and path == "/healthz":
                 return send(200,{"status":"ok"})
             if method == "POST" and path == "/api/production/stripe/webhook":
