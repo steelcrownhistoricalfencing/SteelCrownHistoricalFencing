@@ -11,7 +11,8 @@ hide:
     <div><h1>Club apparel</h1><p>Team jackets and embroidered headwear.</p></div>
     <a class="sc-cart-link" href="cart/">Cart <span data-cart-count>0</span></a>
   </header>
-  <p class="sc-shop-notice"><strong>Test store</strong> · Try personalization and the cart. No real payments or shipments.</p>
+  <p class="sc-shop-notice" data-test-shop-notice><strong>Test store</strong> · Try personalization and the cart. No real payments or shipments.</p>
+  <p class="sc-shop-notice" data-live-shop-notice hidden><strong>Black dad hats are available to order.</strong> Jackets and dark grey hats are still previews. <a href="dad-hat/">Shop the black hat</a>.</p>
   <div class="sc-catalog-heading"><h2>Shop all</h2><span data-product-count>2 products</span></div>
   <div class="sc-catalog-grid">
     <article class="sc-product-card">
