@@ -130,7 +130,13 @@
       function refreshOrder() {
         const matching=selectedRender && selectedRender.size===size() && selectedRender.name===name();
         const valid=validate();
-        orderButton.disabled=busy || !size() || !valid || (!!name() && !matching);
+        const live=shop.dataset.liveJacketReady==="yes";
+        orderButton.disabled=busy || !size() || !valid || (live ? !!name() : (!!name() && !matching));
+        if(live){
+          orderButton.textContent="Buy standard jacket";
+          if(orderNote)orderNote.textContent=name()?"Personalized jackets are preview-only for now. Clear the name to order the standard jacket.":"US shipping and applicable sales tax are added before payment. Jacket and hat orders are separate.";
+          return;
+        }
         if (orderNote) orderNote.textContent=busy
           ? "Wait for your personalized preview to finish."
           : !valid ? "Use up to 18 letters, spaces, hyphens, periods or apostrophes."
@@ -236,6 +242,11 @@
         event.preventDefault();
         const data=new FormData(form);
         if (orderButton.disabled || !validate() || !form.reportValidity() || !sizes.has(data.get("size")) || !quantities.has(data.get("quantity"))) return;
+        if(shop.dataset.liveJacketReady==="yes"){
+          if(name())return;
+          location.href=api+"/shop/team-jacket?"+new URLSearchParams({size:data.get("size"),quantity:data.get("quantity")});
+          return;
+        }
         if (!addToCart({product:"team-jacket",size:data.get("size"),name:name(),quantity:Number(data.get("quantity")),preview_id:selectedRender?.id || ""})) return;
         shop.querySelector("[data-order-size]").textContent=data.get("size");
         shop.querySelector("[data-order-quantity]").textContent=data.get("quantity");
@@ -263,10 +274,26 @@
       if(testNotice)testNotice.hidden=true;
       const buy=document.querySelector("[data-live-hat-buy]");
       const jacket=document.querySelector('[data-product="team-jacket"]');
-      if(jacket){const submit=jacket.querySelector('button[type="submit"]');if(submit)submit.hidden=true;
+      if(config.jacket===true && notice.closest(".sc-catalog")){
+        notice.textContent="Black dad hats and standard team jackets are available to order. Personalized jackets and dark grey hats are still previews.";
+      }
+      if(jacket){
+        const submit=jacket.querySelector('button[type="submit"]');
         const result=jacket.querySelector(".sc-shop-test-result");if(result)result.hidden=true;
-        const note=jacket.querySelector("[data-order-note]");if(note)note.hidden=true;
-        jacket.querySelector("[data-jacket-preview-note]").hidden=false;
+        const note=jacket.querySelector("[data-order-note]");
+        const previewNote=jacket.querySelector("[data-jacket-preview-note]");
+        if(config.jacket===true){
+          jacket.dataset.liveJacketReady="yes";
+          notice.textContent="Standard jacket available · Personalized lettering is preview-only.";
+          if(submit)submit.hidden=false;
+          if(note)note.hidden=false;
+          if(previewNote)previewNote.hidden=true;
+          jacket.querySelector("#sc-shop-last-name")?.dispatchEvent(new Event("input",{bubbles:true}));
+        }else{
+          if(submit)submit.hidden=true;
+          if(note)note.hidden=true;
+          if(previewNote)previewNote.hidden=false;
+        }
       }
       if(buy){
         window.SteelCrownCart?.setLiveReady(true);
