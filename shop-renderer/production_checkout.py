@@ -18,9 +18,10 @@ from production_orders import LIVE_SESSION, approved_items
 from production_payment import hat_quote, hold, require, sign_checkout_plan
 from production_preflight import ProductionHold
 from shipping import METHOD, full_destination
+from standard_jacket import PRICE_ID as JACKET_PRICE, is_jacket, jacket_quote, approved_jacket_items
 
 RETURN_URL = "https://steel-crown-printful-preview.onrender.com/owner/live-pilot"
-PUBLIC_RETURN = re.compile(r"https://steel-crown-printful-preview\.onrender\.com/shop/hat-order\?token=[0-9a-f]{32}\.[0-9a-f]{64}")
+PUBLIC_RETURN = re.compile(r"https://steel-crown-printful-preview\.onrender\.com/shop/(?:hat-order|jacket-order)\?token=[0-9a-f]{32}\.[0-9a-f]{64}")
 
 def _shipping_address(address):
     dest = full_destination(address)
@@ -55,11 +56,20 @@ class ProductionCheckout:
                 "Invalid checkout return URL.")
         sid, api, released = None, None, False
         try:
-            quote = hat_quote(lines)
+            jacket=is_jacket(lines)
+            require(not jacket or self.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled",
+                    "Standard jacket checkout is not released.")
+            quote = jacket_quote(lines) if jacket else hat_quote(lines)
             address = _shipping_address(recipient_address)
-            self.reader.verified_catalog()
-            items = approved_items(quote, self.provider.product(), self.approved)
-            rate = self.shipping.full_quote(lines, address)[0]
+            if jacket:
+                self.reader.verified_catalog(jacket=True)
+                items=approved_jacket_items(quote,self.provider.jacket_product())
+                rate=self.shipping.rates_for(quote,full_destination(address))[0]
+            else:
+                self.reader.verified_catalog()
+                items=approved_items(quote,self.provider.product(),self.approved)
+                rate=self.shipping.full_quote(lines,address)[0]
+            price_id=JACKET_PRICE if jacket else self.reader.hat_price
             amount, method, name = rate["amount"], rate["id"], rate["name"]
             require(type(amount) is int and 0 < amount < 10**7
                     and isinstance(method, str) and METHOD.fullmatch(method) is not None
@@ -70,6 +80,7 @@ class ProductionCheckout:
                 "shipping": method, "items": items})
             costs = result["costs"]
             total = cents(costs["total"])
+            if jacket: amount=cents(costs["shipping"])
             require(costs["currency"] == "USD" and 0 < amount <= total
                     and cents(costs["shipping"]) == amount,
                     "Live Printful costs or shipping changed.")
@@ -95,7 +106,7 @@ class ProductionCheckout:
                           "fixed_amount": {"currency": "usd", "amount": amount},
                           "tax_behavior": "exclusive", "tax_code": "txcd_92010001"}}],
                       "expires_at": int(self.clock()) + 3600,
-                      "line_items": [{"price": self.reader.hat_price, "quantity": quote["count"]}]}
+                      "line_items": [{"price": price_id, "quantity": quote["count"]}]}
             if customer_email is not None:
                 fields["customer_email"] = customer_email
                 fields["payment_intent_data"] = {"receipt_email": customer_email}
@@ -110,14 +121,14 @@ class ProductionCheckout:
                     and session["permissions"]["update_shipping_details"] == "server_only"
                     and session["amount_subtotal"] == subtotal,
                     "Live Checkout Session was not created with locked shipping.")
-            metadata = sign_checkout_plan(self.reader.secret, sid, self.reader.hat_price,
+            metadata = sign_checkout_plan(self.reader.secret, sid, price_id,
                                           lines, method, amount, address)
             updated = api.update(sid, {"metadata": metadata, "collected_information": {
                 "shipping_details": {"address": address, "name": recipient_name.strip()}}},
                 {"idempotency_key": "sc-live-hat-lock-" + nonce}).to_dict()
             # Verify the provider response before exposing the session secret.
             details = updated["collected_information"]["shipping_details"]
-            signed = sign_checkout_plan(self.reader.secret, sid, self.reader.hat_price,
+            signed = sign_checkout_plan(self.reader.secret, sid, price_id,
                                         lines, method, amount, details["address"])
             require(updated["id"] == sid and updated["livemode"] is True
                     and updated["status"] == "open" and updated["payment_status"] == "unpaid"
