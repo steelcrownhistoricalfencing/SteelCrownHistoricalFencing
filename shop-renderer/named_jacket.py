@@ -116,6 +116,15 @@ class PrintArt:
             hold("Jacket print files could not be prepared.")
         return [{"type": p, "url": f"{PRINT_ORIGIN}/jacket-print/{self.token(p, name)}/{p}.png"} for p in FILES]
 
+    def shared_urls(self):
+        """Garment panels that never change, for previews. Keyed like Printful's mockups."""
+        with self.lock:
+            for placement in FILES:
+                if placement != "back":
+                    self._ensure(placement, "")
+        return {"front" if p == "default" else p: f"{PRINT_ORIGIN}/jacket-print/{self.token(p, '')}/{p}.png"
+                for p in FILES if p not in ("back", "label_inside")}
+
     def read(self, token, placement):
         if placement not in FILES or not re.fullmatch(r"[0-9a-f]{64}", token):
             return None

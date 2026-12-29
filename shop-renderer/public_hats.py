@@ -1,4 +1,4 @@
-"""Public standard-hat checkout, limited initial release.
+"""Public hat and jacket checkout. Each product has its own sales switch.
 
 The public UI is on the same TLS backend as the order API. An expiring keyed
 form token and a durable single-use claim prevent POST replay from creating
@@ -20,6 +20,7 @@ from shipping import STATES, full_destination
 from named_jacket import FLAG as NAMED_FLAG
 from standard_jacket import VARIANTS, jacket_line
 
+SELL_JACKETS = "SHOP_LIVE_SELL_JACKETS"
 CHECKOUT_PATH = "/shop/black-hat"
 JACKET_PATH = "/shop/team-jacket"
 JACKET_STATUS = "/shop/jacket-order"
@@ -115,7 +116,7 @@ def order_form(token, quantity, key=None):
         +f'<p><label for="state">State</label><br><select required id="state" name="state"><option value="">Select state</option>{states}</select></p>'
         +field("postal_code","ZIP code","shipping postal-code",10)
         +f'<p>Our products are made to order. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> for problems with an order, cancellation or return questions. '
-        'Your email and payment details are processed by Stripe; your name and shipping address are shared with Printful for delivery. '
+        'We use your email only for your receipt and messages about this order. Payment details are processed by Stripe; your name and shipping address are shared with Printful for delivery. '
         'Review the final total before paying.</p><button class="primary">Continue to secure payment</button></form></article>')
 
 
@@ -124,15 +125,16 @@ class PublicHats:
         self.previews=previews
         self.runtime,self.shipping,self.clock,self.producer=runtime,shipping,clock,producer
 
-    def ready(self):
+    def _open(self):
+        """Everything needed to take any order, whichever product is on sale."""
         env=self.runtime.env
-        if not (env.get("SHOP_LIVE_PUBLIC_HATS")=="enabled" and env.get("SHOP_LIVE_CHECKOUT")=="enabled"
+        if not (env.get("SHOP_LIVE_CHECKOUT")=="enabled"
                 and self.runtime.enabled()
                 and re.fullmatch(r"pk_live_[A-Za-z0-9_]{16,}",env.get("STRIPE_LIVE_PUBLISHABLE_KEY",""))):
             return False
         try:
             queue=self.runtime.queue
-            if queue is None or "Black" not in queue.worker.approved:
+            if queue is None:
                 return False
             # Pause new purchases when an existing paid order needs reconciliation.
             counts=queue.status_counts()
@@ -140,8 +142,16 @@ class PublicHats:
         except Exception:
             return False
 
+    def ready(self):
+        """Hats are on sale."""
+        return (self.runtime.env.get("SHOP_LIVE_PUBLIC_HATS")=="enabled" and self._open()
+                and "Black" in self.runtime.queue.worker.approved)
+
     def jacket_ready(self):
-        return (self.ready() and self.runtime.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled"
+        # SHOP_LIVE_PUBLIC_JACKETS lets paid jackets be made; SELL opens sales.
+        # Closing sales must never strand an order that is already paid.
+        return (self.runtime.env.get(SELL_JACKETS)=="enabled" and self._open()
+                and self.runtime.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled"
                 and getattr(self.runtime.queue.worker,"art",None) is not None)
 
     def named_ready(self):

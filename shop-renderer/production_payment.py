@@ -296,6 +296,23 @@ class ProductionStripeReader:
         except (stripe_sdk.StripeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             hold("Live payment status is unavailable.")
 
+    def mail_details(self, sid):
+        """What an order email needs, read from a paid session. Never stored."""
+        self._enabled()
+        require(matches(LIVE_SESSION, sid), "Invalid live Checkout Session.")
+        try:
+            session = self.client.v1.checkout.sessions.retrieve(sid).to_dict()
+            mode = session["metadata"]["sc_live_mode"]
+            require(session["id"] == sid and session["livemode"] is True
+                    and session["payment_status"] == "paid" and mode in {MARKER, JACKET_MARKER})
+            email = (session.get("customer_details") or {}).get("email") or session.get("customer_email") or ""
+            return {"email": email, "lines": json.loads(session["metadata"]["sc_live_lines"]),
+                    "total": session["amount_total"], "jacket": mode == JACKET_MARKER}
+        except ProductionHold:
+            raise
+        except (stripe_sdk.StripeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+            hold("Live order details are unavailable.")
+
     def verified_plan(self, sid):
         self._enabled()
         require(matches(LIVE_SESSION, sid), "Sandbox or invalid session.")

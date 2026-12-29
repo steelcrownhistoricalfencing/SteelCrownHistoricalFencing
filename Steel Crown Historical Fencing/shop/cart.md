@@ -10,7 +10,7 @@ hide:
   <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Cart</span></nav>
   <header class="sc-store-heading"><div><h1>Your cart</h1><p data-cart-description>Review your club apparel.</p></div><a href="../">Continue shopping →</a></header>
   <p class="sc-shop-notice" data-cart-test-notice><strong>Test store</strong> · No real charges, orders or shipments. Use fictional details during testing.</p>
-  <p class="sc-shop-notice" data-cart-live-notice hidden><strong>Live store</strong> · Black hats only. You will be charged when you confirm payment.</p>
+  <p class="sc-shop-notice" data-cart-live-notice hidden><strong>Live store</strong> · This cart is for hats. Jackets are ordered from their own page.</p>
   <div class="sc-cart-layout">
     <section class="sc-cart-items" aria-label="Cart items" data-cart-items><p>Loading your cart…</p></section>
     <aside class="sc-cart-summary" aria-label="Order summary">
