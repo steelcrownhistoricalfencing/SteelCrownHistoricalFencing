@@ -54,6 +54,30 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(plan.shipping,"STANDARD")
         self.assertNotIn("Example Road",json.dumps(s["metadata"]))
 
+    def test_public_status_matches_real_signed_session_and_expiry(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+        s,_,_=fixtures()
+        s.update(ui_mode="elements", status="open", payment_status="unpaid",
+                 client_secret=SID+"_secret_fake", permissions={"update_shipping_details":"server_only"})
+        read=Mock(return_value=Result(s))
+        reader=object.__new__(ProductionStripeReader)
+        reader.env={"SHOP_LIVE_PAYMENT_VERIFICATION":"enabled"}
+        reader.hat_price=PRICE;reader.secret=SECRET
+        reader.client=NS(v1=NS(checkout=NS(sessions=NS(retrieve=read))))
+        state,result=reader.public_status(SID)
+        self.assertEqual(state,"open_unpaid")
+        self.assertEqual(result["total"],9169)
+        s["status"]="expired"
+        self.assertEqual(reader.public_status(SID),("expired",None))
+        s.update(status="complete",payment_status="paid")
+        self.assertEqual(reader.public_status(SID),("paid",None))
+        s["payment_status"]="unpaid"
+        self.assertEqual(reader.public_status(SID),("payment_pending",None))
+        s["metadata"]["sc_live_signature"]="0"*64
+        with self.assertRaises(ProductionHold):reader.public_status(SID)
+        with self.assertRaises(ProductionHold):reader.public_status(SID,jacket=True)
+
     def test_changed_data_fails_closed(self):
         alterations=[
             lambda s,i,p: s.update(livemode=False),
@@ -168,3 +192,4 @@ class ReaderTests(unittest.TestCase):
                           ("STRIPE_LIVE_SECRET_KEY","sk_live_"+"x"*30)):
             env,c,_,_,_=self.fixture(); env[field]=val
             with self.assertRaises(ProductionHold): ProductionStripeReader(env,client=c)
+
