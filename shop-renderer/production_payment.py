@@ -243,6 +243,59 @@ class ProductionStripeReader:
         except (stripe_sdk.StripeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             hold("Live Stripe catalog or tax verification unavailable.")
 
+    def public_status(self, sid, *, jacket=False):
+        """Read an attached public session from Stripe, never trust return URL fields.
+
+        Return only the state and, for an open unpaid session, the same locked
+        payment capability. A successful status read never confirms payment.
+        """
+        self._enabled()
+        require(matches(LIVE_SESSION, sid), "Invalid live Checkout Session.")
+        try:
+            session = self.client.v1.checkout.sessions.retrieve(sid).to_dict()
+            meta = session["metadata"]
+            price_id = JACKET_PRICE if jacket else self.hat_price
+            require(session["id"] == sid and session["object"] == "checkout.session"
+                    and session["livemode"] is True and session["mode"] == "payment"
+                    and session["currency"] == "usd" and session["ui_mode"] == "elements"
+                    and meta["sc_live_mode"] == (JACKET_MARKER if jacket else MARKER)
+                    and meta["sc_live_price"] == price_id)
+            lines = json.loads(meta["sc_live_lines"])
+            quote = jacket_quote(lines) if jacket else hat_quote(lines)
+            shipping = int(meta["sc_live_shipping_cents"])
+            address = session["collected_information"]["shipping_details"]["address"]
+            signed = _signed_fields(self.secret, sid, price_id, lines,
+                                    meta["sc_live_shipping"], shipping, address)
+            require(all(isinstance(meta.get(k),str) and hmac.compare_digest(meta[k], v)
+                        for k,v in signed.items()), "Live order signature changed.")
+            status, payment = session["status"], session["payment_status"]
+            if status == "complete" and payment == "paid":
+                return "paid", None
+            if status == "expired" and payment == "unpaid":
+                return "expired", None
+            if status == "complete" and payment == "unpaid":
+                return "payment_pending", None
+            require(status == "open" and payment == "unpaid")
+            totals = session["total_details"]
+            tax = totals["amount_tax"]
+            client_secret = session["client_secret"]
+            require(session["permissions"]["update_shipping_details"] == "server_only"
+                    and session["automatic_tax"]["enabled"] is True
+                    and session["automatic_tax"]["status"] == "complete"
+                    and type(tax) is int and tax >= 0
+                    and (address["state"] != "NC" or tax > 0)
+                    and session["amount_subtotal"] == quote["total"]
+                    and totals["amount_discount"] == 0 and totals["amount_shipping"] == shipping
+                    and session["amount_total"] == quote["total"] + shipping + tax
+                    and isinstance(client_secret,str) and client_secret.startswith(sid+"_secret_"))
+            return "open_unpaid", {"session_id":sid,"client_secret":client_secret,
+                                  "subtotal":quote["total"],"shipping":shipping,"tax":tax,
+                                  "total":session["amount_total"]}
+        except ProductionHold:
+            raise
+        except (stripe_sdk.StripeError, OSError, ValueError, TypeError, KeyError, AttributeError):
+            hold("Live payment status is unavailable.")
+
     def verified_plan(self, sid):
         self._enabled()
         require(matches(LIVE_SESSION, sid), "Sandbox or invalid session.")
@@ -262,3 +315,4 @@ class ProductionStripeReader:
             raise
         except (stripe_sdk.StripeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             hold("Live Stripe payment or tax verification unavailable.")
+
