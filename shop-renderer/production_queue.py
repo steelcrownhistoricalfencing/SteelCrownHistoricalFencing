@@ -29,11 +29,23 @@ class ProductionQueue:
         sid = self.reader.webhook_session(raw, signature)
         if sid is None:
             return
+        self._enqueue_verified_trigger(sid)
+
+    def _enqueue_verified_trigger(self, sid):
+        # Only an authenticated webhook or a Stripe-retrieved, signed paid
+        # session may reach this function. The worker independently checks
+        # capture, fees, tax, and fulfillment before any provider write.
         if not isinstance(sid, str) or not LIVE_SESSION.fullmatch(sid):
             raise ProductionHold("Invalid live Checkout Session.")
         with self.ledger.transaction() as db:
             db.execute("INSERT OR IGNORE INTO live_payment_queue VALUES (?, 'queued', 0, ?, 0, '')",
                        (sid, int(self.clock())))
+
+    def reconcile_public_status(self, sid, *, jacket=False):
+        state, payment = self.reader.public_status(sid, jacket=jacket)
+        if state == "paid":
+            self._enqueue_verified_trigger(sid)
+        return state, payment
 
     def claim(self):
         now = int(self.clock())
@@ -87,3 +99,4 @@ class ProductionQueue:
     def status_counts(self):
         with self.ledger.transaction() as db:
             return dict(db.execute("SELECT state,COUNT(*) FROM live_payment_queue GROUP BY state"))
+
