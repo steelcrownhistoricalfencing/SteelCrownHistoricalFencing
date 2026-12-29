@@ -3,7 +3,7 @@ from copy import deepcopy
 from unittest import TestCase
 from unittest.mock import Mock
 from standard_jacket import (FILES,VARIANTS,PRODUCT_ID,EXTERNAL_ID,PRICE_ID,TAX_CODE,
-                             match_design,jacket_quote,jacket_line,approved_jacket_items,order_item_matches)
+                             match_design,jacket_quote,jacket_line,approved_jacket_items)
 from production_payment import verify_paid_plan,sign_checkout_plan,JACKET_MARKER
 from production_preflight import ProductionHold
 from test_production_payment import fixtures,SECRET,SID,ADDRESS
@@ -28,16 +28,15 @@ class JacketContract(TestCase):
             quote=jacket_quote([jacket_line(size,1)])
             self.assertEqual(quote["total"],6900)
             self.assertEqual(approved_jacket_items(quote,catalog()),[dict(sync_variant_id=sid,quantity=1)])
-            actual=variant(size)
-            self.assertTrue(order_item_matches(actual,dict(sync_variant_id=sid,quantity=1),True))
-            actual["files"][0]["id"]+=1
-            self.assertFalse(order_item_matches(actual,dict(sync_variant_id=sid,quantity=1),True))
-        for field,value in [("width",1),("dpi",72),("status","waiting"),("type","unknown")]:
+            self.assertTrue(match_design(variant(size)))
+        for field,value in [("id",1),("width",1),("dpi",72),("status","waiting"),("type","unknown")]:
             v=variant("M");v["files"][0][field]=value
             self.assertFalse(match_design(v))
-    def test_personalization_blocked(self):
-        line=jacket_line("M",1);line.update(name="EXAMPLE",preview_id="x"*32)
-        with self.assertRaises(ProductionHold):jacket_quote([line])
+    def test_personalization_never_uses_the_standard_product(self):
+        named=jacket_line("M",1,"EXAMPLE","x"*32)
+        with self.assertRaises(ProductionHold):approved_jacket_items(jacket_quote([named]),catalog())
+        for bad in (jacket_line("M",1,"EXAMPLE"),jacket_line("M",1,"","x"*32)):
+            with self.assertRaises(ProductionHold):jacket_quote([bad])
     def test_signed_live_jacket(self):
         session,items,price=fixtures()
         lines=[jacket_line("M",1)]
@@ -60,6 +59,14 @@ class JacketPublicContract(PublicTests):
         r,_=self.request(path=JACKET_PATH,query="size=M")
         self.assertTrue(r["status"].startswith("503"))
         self.env["SHOP_LIVE_PUBLIC_JACKETS"]="enabled"
+        self.env["SHOP_LIVE_SELL_JACKETS"]="enabled"
+        self.assertFalse(self.public.jacket_ready())  # no print files, no sale
+        self.queue.worker.art=object()
+        self.env["SHOP_LIVE_SELL_JACKETS"]="disabled"
+        self.assertEqual((self.public.ready(),self.public.jacket_ready()),(True,False))
+        self.env.update(SHOP_LIVE_SELL_JACKETS="enabled",SHOP_LIVE_PUBLIC_HATS="disabled")
+        self.assertEqual((self.public.ready(),self.public.jacket_ready()),(False,True))
+        self.env["SHOP_LIVE_PUBLIC_HATS"]="enabled"
         r,b=self.request(path=JACKET_PATH,query="size=M&quantity=1")
         self.assertTrue(r["status"].startswith("200"),b)
         self.assertIn("$69.00",b)

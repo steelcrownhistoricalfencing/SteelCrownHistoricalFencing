@@ -21,7 +21,8 @@ from shipping import full_destination, HAT_EXTERNAL_ID, HAT_VARIANTS, METHOD
 from draft_ledger import DraftLedger, DraftObservation, LookupUnavailable
 from confirmation_ledger import ConfirmationLedger
 from production_preflight import ProductionHold, verify_production_contribution
-from standard_jacket import PRODUCT_ID as JACKET_PRODUCT_ID, FILES as JACKET_FILES, is_jacket, approved_jacket_items, order_item_matches, jacket_quote
+from standard_jacket import PRODUCT_ID as JACKET_PRODUCT_ID, FILES as JACKET_FILES, is_jacket, jacket_quote
+from named_jacket import FLAG as NAMED_FLAG, files_pending, is_named, is_named_item, named_item_matches, named_items
 
 CREATE = "/orders?confirm=false&update_existing=false"
 ORDER_ACCESS = "/orders?limit=1"
@@ -221,7 +222,7 @@ def approved_items(quote, catalog, approved):
     return result
 
 
-def build_payload(plan, catalog, approved):
+def build_payload(plan, catalog, approved, art=None):
     session = plan.session
     sid = session.get("id")
     if (session.get("livemode") is not True or not isinstance(sid,str) or not LIVE_SESSION.fullmatch(sid)
@@ -230,7 +231,10 @@ def build_payload(plan, catalog, approved):
         hold("Live signed checkout or shipping method is invalid.")
     jacket = is_jacket(plan.lines)
     quote = jacket_quote(plan.lines) if jacket else cart_quote(plan.lines)
-    items = approved_jacket_items(quote,catalog) if jacket else approved_items(quote,catalog,approved)
+    if jacket:
+        items = named_items(quote,catalog,art)
+    else:
+        items = approved_items(quote,catalog,approved)
     details = session["collected_information"]["shipping_details"]
     name = details["name"]
     if not isinstance(name,str) or not 1 <= len(name.strip()) <= 160 or any(ord(c)<32 for c in name):
@@ -243,7 +247,7 @@ def build_payload(plan, catalog, approved):
             "items":items},quote
 
 
-def order_matches(order, payload, approved, store_id, *, check_stock=True):
+def order_matches(order, payload, approved, store_id, *, check_stock=True, art=None):
     """Compare provider GET against immutable plan and exact artwork manifest."""
     try:
         if (not positive(order["id"]) or order["external_id"] != payload["external_id"]
@@ -257,13 +261,9 @@ def order_matches(order, payload, approved, store_id, *, check_stock=True):
             return False
         if any(order["recipient"].get(key) for key in ("company","email","phone")):
             return False
-        # The jacket uses Printful-generated immutable six-panel file IDs,
-        # never the hat's embroidery manifest or a browser-supplied URL.
-        from standard_jacket import VARIANTS
-        jacket_ids={sid for _,sid in VARIANTS.values()}
-        if any(line.get("sync_variant_id") in jacket_ids for line in payload["items"]):
-            return (len(payload["items"])==len(order["items"])==1
-                    and order_item_matches(order["items"][0],payload["items"][0],check_stock))
+        if any(is_named_item(line) for line in payload["items"]):
+            return (art is not None and len(payload["items"])==len(order["items"])==1
+                    and named_item_matches(order["items"][0],payload["items"][0],art,check_stock))
         expected = Counter()
         for line in payload["items"]:
             expected[line["sync_variant_id"]] += line["quantity"]
@@ -282,12 +282,15 @@ def order_matches(order, payload, approved, store_id, *, check_stock=True):
         return False
 
 
-def observation(order,payload,approved,store_id):
+def observation(order,payload,approved,store_id,art=None):
     if order is None:
         return None
+    if any(is_named_item(line) for line in payload["items"]) and files_pending(order):
+        # The queue retries later; never judge or confirm half-processed art.
+        hold("Print files are still processing.")
     status = order.get("status")
     return DraftObservation(order.get("external_id"),order.get("id"),status if isinstance(status,str) else "unknown",
-                            order_matches(order,payload,approved,store_id,check_stock=status=="draft"))
+                            order_matches(order,payload,approved,store_id,check_stock=status=="draft",art=art))
 
 
 class ProductionWorker:
@@ -298,7 +301,8 @@ class ProductionWorker:
     This worker is not a webhook handler; its caller must authenticate the
     event and enforce account ownership, registrations and order identity.
     """
-    def __init__(self, provider, ledger, approved, secret, trusted_plan, *, registration_verified):
+    def __init__(self, provider, ledger, approved, secret, trusted_plan, *, registration_verified, art=None):
+        self.art = art
         self.provider, self.ledger, self.approved = provider, ledger, approved
         self.confirmations = ConfirmationLedger(ledger)
         self.secret, self.trusted_plan = secret, trusted_plan
@@ -307,14 +311,14 @@ class ProductionWorker:
             hold("Dedicated ledger signing key and verified tax configuration are required.")
 
     @classmethod
-    def open_mounted(cls,provider,directory,approved,secret,trusted_plan,*,registration_verified):
+    def open_mounted(cls,provider,directory,approved,secret,trusted_plan,*,registration_verified,art=None):
         path=Path(directory)
         if (not path.is_absolute() or path.name != "production-orders" or path.is_symlink()
                 or path.parent.is_symlink() or not os.path.ismount(path.parent)):
             hold("A separate mounted production ledger is required.")
         path.mkdir(mode=0o700,exist_ok=True)
         return cls(provider,DraftLedger(path),approved,secret,trusted_plan,
-                   registration_verified=registration_verified)
+                   registration_verified=registration_verified,art=art)
 
     def _fresh(self,sid):
         plan=self.trusted_plan(sid)
@@ -323,8 +327,11 @@ class ProductionWorker:
         jacket=is_jacket(plan.lines)
         if jacket and not getattr(self.provider,"env",{}).get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled":
             hold("Standard jacket fulfillment is not released.")
+        named=jacket and is_named(plan.lines)
+        if named and self.provider.env.get(NAMED_FLAG)!="enabled":
+            hold("Personalized jacket fulfillment is not released.")
         catalog=self.provider.jacket_product() if jacket else self.provider.product()
-        payload,quote=build_payload(plan,catalog,self.approved)
+        payload,quote=build_payload(plan,catalog,self.approved,self.art)
         data={"payload":payload,"subtotal":quote["total"],"shipping":plan.shipping_cents,
               "approval":JACKET_FILES if jacket else {k:vars(v) for k,v in self.approved.items()}}
         fingerprint=hmac.new(self.secret,json.dumps(data,sort_keys=True,separators=(",",":")).encode(),
@@ -364,7 +371,7 @@ class ProductionWorker:
             if row.state!="draft_verified":
                 if order is None:
                     return self.ledger.reconcile_missing(ref,fp).state
-                observed=observation(order,payload,self.approved,self.provider.store)
+                observed=observation(order,payload,self.approved,self.provider.store,self.art)
                 # A pre-existing unclaimed order is not ours to approve.
                 row=self.ledger.reconcile_found(ref,fp,provider_id=observed.provider_id,
                         observed_reference=observed.reference,status=observed.status,
@@ -378,7 +385,7 @@ class ProductionWorker:
             hold("Order plan changed.")
         before=self.confirmations.get(ref,fp,row.provider_id)
         order=self.provider.lookup(ref)
-        observed=observation(order,payload2,self.approved,self.provider.store)
+        observed=observation(order,payload2,self.approved,self.provider.store,self.art)
         reconciled=self.confirmations.observe(ref,fp,row.provider_id,observed,expected_state=before.state)
         if reconciled.state!="queued":
             return reconciled.state
@@ -393,4 +400,4 @@ class ProductionWorker:
             pass
         order=self.provider.lookup(ref)
         return self.confirmations.observe(ref,fp,row.provider_id,
-               observation(order,payload2,self.approved,self.provider.store)).state
+               observation(order,payload2,self.approved,self.provider.store,self.art)).state

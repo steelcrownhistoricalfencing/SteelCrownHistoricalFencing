@@ -130,10 +130,16 @@
       function refreshOrder() {
         const matching=selectedRender && selectedRender.size===size() && selectedRender.name===name();
         const valid=validate();
-        const live=shop.dataset.liveJacketReady==="yes";
-        orderButton.disabled=busy || !size() || !valid || (live ? !!name() : (!!name() && !matching));
+        const live=shop.dataset.liveJacketReady==="yes", liveNames=shop.dataset.liveNamesReady==="yes";
+        orderButton.disabled=busy || !size() || !valid || (live && !liveNames ? !!name() : (!!name() && !matching));
         if(live){
-          orderButton.textContent="Buy standard jacket";
+          orderButton.textContent=liveNames && name() ? "Buy personalized jacket" : "Buy standard jacket";
+          if(orderNote && liveNames && name()){
+            orderNote.textContent=busy ? "Wait for your personalized preview to finish."
+              : !matching ? "Generate your preview and check the name before ordering."
+              : "The name will be printed exactly as shown in your preview. Check the spelling before you buy.";
+            return;
+          }
           if(orderNote)orderNote.textContent=name()?"Personalized jackets are preview-only for now. Clear the name to order the standard jacket.":"US shipping and applicable sales tax are added before payment. Jacket and hat orders are separate.";
           return;
         }
@@ -154,7 +160,7 @@
         if (!validate()) status.textContent="Please use letters, spaces, hyphens, periods or apostrophes (up to 18 characters).";
         else if (!size()) status.textContent="Choose a size to enable your Printful preview.";
         else if (name() && !canPersonalize) status.textContent="Personalized previews are not enabled for this size yet. Leave the name blank to test the original Printful render.";
-        else if (!selectedRender) status.textContent="Printful generates the preview on request. A first personalized render may take a few minutes.";
+        else if (!selectedRender) status.textContent="See your jacket before you order. A preview usually takes under a minute.";
       }
       async function request(path,options={}) {
         const response=await fetch(api+path,{...options, credentials:"omit",cache:"no-store"});
@@ -175,7 +181,7 @@
           status.textContent="The preview service is unavailable. Refresh the page to reconnect.";
         }
       }
-      function renderPhotos(images,personalized,source) {
+      function renderPhotos(images,personalized) {
         const valid=images.filter(i=>typeof i.url==="string" && i.url.startsWith("https://"));
         if (!valid.length) throw new Error("Printful returned no preview images.");
         gallery.replaceChildren();
@@ -194,29 +200,34 @@
         const bestBack=views.find(b=>/men|model/i.test(b.getAttribute("aria-label")) && /back/i.test(b.getAttribute("aria-label")))
           || views.find(b=>/^back$/i.test(b.getAttribute("aria-label"))) || views.find(b=>/back/i.test(b.getAttribute("aria-label")));
         selectPhoto((personalized && bestBack) || views[0]);
-        caption.textContent=personalized
-          ? (source==="original_source_candidate"
-              ? "Printful mockup using the full-resolution back artwork. Production proof pending."
-              : "Printful mockup using template preview artwork. Production proof pending.")
-          : "Original product template rendered by Printful. Any sample lettering is part of the template.";
+        caption.textContent=(personalized ? "Your jacket with your name. " : "Your jacket without a name. ")
+          +"Digital preview; printed colors and placement can vary slightly.";
       }
       render.addEventListener("click",async()=>{
         if (render.disabled || !form.reportValidity()) return;
         const s=size(), n=name(), version=++revision;
-        busy=true; result.hidden=true; selectedRender=null; refreshButton(); status.textContent="Sending your jacket to Printful for rendering…";
+        busy=true; result.hidden=true; selectedRender=null; refreshButton(); status.textContent="Starting your preview…";
         try {
           let job=await request("/api/previews",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({size:s,name:n})});
-          for (let i=0; job.status==="pending" && i<25; i++) {
-            status.textContent=job.phase==="preparing_artwork" ? "Preparing your personalized artwork…" : "Printful is creating your mockup. Please keep this page open…";
+          // Waiting in line has no fixed limit; rendering itself does.
+          for (let rendering=0; job.status==="pending" && rendering<25;) {
+            if (job.phase==="waiting") {
+              const place=Number(job.place_in_line)||1, minutes=Math.ceil(place/2);
+              status.textContent=place>1 ? "You're number "+place+" in line, about "+minutes+(minutes===1?" minute.":" minutes.")+" Please keep this page open."
+                : "You're next. Please keep this page open…";
+            } else {
+              rendering++;
+              status.textContent="Creating your photos. This usually takes under a minute…";
+            }
             await wait(Math.max(12000,Number(job.poll_after_seconds||12)*1000));
             if (!shop.isConnected || version!==revision) return;
             job=await request("/api/previews/"+encodeURIComponent(job.id));
           }
           if (!shop.isConnected || version!==revision) return;
           if (job.status!=="completed") throw new Error("Preview not ready. Please try again shortly.");
-          renderPhotos(job.images,job.personalized===true,job.artwork_source);
+          renderPhotos(job.images,job.personalized===true);
           selectedRender={size:s,name:n,id:job.id};
-          status.textContent="Printful preview ready.";
+          status.textContent=n ? "Your preview is ready. Check the spelling." : "Your preview is ready.";
           if (window.innerWidth<=760) photo.scrollIntoView({block:"center",behavior:"smooth"});
         } catch(e) {
           if (version===revision) status.textContent=e.message || "Preview unavailable. Please try again.";
@@ -243,8 +254,13 @@
         const data=new FormData(form);
         if (orderButton.disabled || !validate() || !form.reportValidity() || !sizes.has(data.get("size")) || !quantities.has(data.get("quantity"))) return;
         if(shop.dataset.liveJacketReady==="yes"){
-          if(name())return;
-          location.href=api+"/shop/team-jacket?"+new URLSearchParams({size:data.get("size"),quantity:data.get("quantity")});
+          const order={size:data.get("size"),quantity:data.get("quantity")};
+          if(name()){
+            // Buy the preview the customer approved, never an unnamed jacket.
+            if(shop.dataset.liveNamesReady!=="yes" || !selectedRender?.id || selectedRender.name!==name() || selectedRender.size!==order.size)return;
+            order.preview=selectedRender.id;
+          }
+          location.href=api+"/shop/team-jacket?"+new URLSearchParams(order);
           return;
         }
         if (!addToCart({product:"team-jacket",size:data.get("size"),name:name(),quantity:Number(data.get("quantity")),preview_id:selectedRender?.id || ""})) return;
@@ -267,15 +283,20 @@
       const r=await fetch("https://steel-crown-printful-preview.onrender.com/api/live-hats/config",
         {cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"});
       const config=r.ok?await r.json():null;
-      if(!config || config.available!==true || !notice.isConnected)return;
+      // Hats and jackets are sold separately; the store is live if either is.
+      const hats=config?.available===true;
+      if(!config || !(hats || config.jacket===true) || !notice.isConnected)return;
       notice.hidden=false;
-      window.SteelCrownCart?.setLiveReady(true);
+      window.SteelCrownCart?.setLiveReady(hats,true);
       const testNotice=document.querySelector("[data-test-shop-notice]");
       if(testNotice)testNotice.hidden=true;
       const buy=document.querySelector("[data-live-hat-buy]");
       const jacket=document.querySelector('[data-product="team-jacket"]');
-      if(config.jacket===true && notice.closest(".sc-catalog")){
-        notice.textContent="Black dad hats and standard team jackets are available to order. Personalized jackets and dark grey hats are still previews.";
+      if(notice.closest(".sc-catalog")){
+        const jackets=config.named_jacket===true ? "Team jackets, with or without your name," : "Team jackets without a name";
+        notice.textContent=!hats ? jackets+" are available to order. Hats are coming soon."
+          : config.jacket!==true ? "Black dad hats are available to order. Jackets are coming soon."
+          : jackets+" and black dad hats are available to order.";
       }
       if(jacket){
         const submit=jacket.querySelector('button[type="submit"]');
@@ -284,7 +305,8 @@
         const previewNote=jacket.querySelector("[data-jacket-preview-note]");
         if(config.jacket===true){
           jacket.dataset.liveJacketReady="yes";
-          notice.textContent="Standard jacket available · Personalized lettering is preview-only.";
+          if(config.named_jacket===true)jacket.dataset.liveNamesReady="yes";
+          notice.textContent=config.named_jacket===true ? "Available to order, with or without your name on the back." : "Standard jacket available · Personalized lettering is preview-only.";
           if(submit)submit.hidden=false;
           if(note)note.hidden=false;
           if(previewNote)previewNote.hidden=true;
@@ -295,8 +317,12 @@
           if(previewNote)previewNote.hidden=false;
         }
       }
-      if(buy){
-        window.SteelCrownCart?.setLiveReady(true);
+      if(buy && !hats){
+        notice.textContent="Hats are coming soon.";
+        const form=document.querySelector("[data-hat-test-form]");
+        if(form)for(const part of form.querySelectorAll('[type="submit"],.sc-order-note'))part.hidden=true;
+      }
+      if(buy && hats){
         buy.hidden=false;
         const form=document.querySelector("[data-hat-test-form]");
         if(form){form.reset();form.querySelector("[name=color]:checked")?.dispatchEvent(new Event("change",{bubbles:true}));form.hidden=true;form.inert=true;}

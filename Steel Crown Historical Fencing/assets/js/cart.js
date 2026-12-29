@@ -19,7 +19,7 @@
     }
   },true);
   const cartKey="sc_cart_v1", attemptKey="sc_attempt_v1", liveKey="sc_live_cart_v1";
-  let liveReady=false, availabilityPromise;
+  let liveReady=false, storeOpen=false, availabilityPromise;
   function readLive(){
     try {const n=Number(sessionStorage.getItem(liveKey)||0);return Number.isInteger(n)&&n>=0&&n<=5?n:0;}
     catch(_){return 0;}
@@ -30,10 +30,11 @@
     updateCount();
   }
   function addLive(n){if(!liveReady||!Number.isInteger(n)||n<1)throw Error("Live checkout is unavailable. Refresh and try again.");writeLive(readLive()+n);}
-  function setLiveReady(ready){liveReady=ready===true;updateCount();}
+  // Jackets are bought from their own page; the live cart holds hats only.
+  function setLiveReady(hats,open){liveReady=hats===true;storeOpen=liveReady||open===true;updateCount();}
   function checkLiveAvailability(){
     if(!availabilityPromise)availabilityPromise=fetch(api+"/api/live-hats/config",{cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"})
-      .then(r=>r.ok?r.json():null).then(cfg=>{setLiveReady(cfg?.available===true);return liveReady;})
+      .then(r=>r.ok?r.json():null).then(cfg=>{setLiveReady(cfg?.available===true,cfg?.jacket===true);return liveReady;})
       .catch(()=>false).finally(()=>{availabilityPromise=null;});
     return availabilityPromise;
   }
@@ -53,7 +54,7 @@
     } catch (_) { return []; }
   }
   function updateCount() {
-    for (const badge of document.querySelectorAll("[data-cart-count]")) badge.textContent=String(liveReady||readLive()>0?readLive():count(read()));
+    for (const badge of document.querySelectorAll("[data-cart-count]")) badge.textContent=String(storeOpen||readLive()>0?readLive():count(read()));
   }
   function write(items, preserveAttempt=false) {
     try { sessionStorage.setItem(cartKey,JSON.stringify(items)); if(!preserveAttempt)sessionStorage.removeItem(attemptKey); }
@@ -112,8 +113,8 @@
       status.textContent="";
       if(!qty){
         const empty=element("div","sc-cart-empty");
-        empty.append(element("h2",null,"Your cart is empty"),element("p",null,"Add a black Steel Crown dad hat to get started."));
-        const a=element("a","sc-checkout-action","Shop hats");a.href=base+"dad-hat/";empty.append(a);list.append(empty);return;
+        empty.append(element("h2",null,"Your cart is empty"),element("p",null,available?"Add a black Steel Crown dad hat to get started.":"Jackets are ordered from their own page."));
+        const a=element("a","sc-checkout-action",available?"Shop hats":"Shop jackets");a.href=base+(available?"dad-hat/":"team-jacket/");empty.append(a);list.append(empty);return;
       }
       const row=element("article","sc-cart-row"),photo=element("img","sc-cart-thumb");
       photo.src="/assets/shop/dad-hat-black-left-front.webp";photo.alt="Black Steel Crown dad hat";photo.width=140;photo.height=140;
@@ -137,7 +138,7 @@
   async function initCart(root) {
     const available=await checkLiveAvailability();
     if(!root.isConnected)return;
-    if(available||readLive()>0){initLiveCart(root,available);return;}
+    if(storeOpen||readLive()>0){initLiveCart(root,available);return;}
     let revision=0;
     const list=root.querySelector("[data-cart-items]"), next=root.querySelector("[data-cart-next]"),
       status=root.querySelector("[data-quote-status]");

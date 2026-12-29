@@ -494,3 +494,59 @@ The server validates the quantity and binds it to its signed checkout form;
 it never trusts the browser's subtotal. The shipping form sends
 `Referrer-Policy: same-origin` so browsers include a correct same-origin POST
 Origin value. All payment and private status pages still use no-referrer.
+
+#### Opening and closing sales
+
+Set each to `enabled` or `disabled` on Render, then redeploy the current commit.
+
+| Setting | Sells |
+| --- | --- |
+| `SHOP_LIVE_PUBLIC_HATS` | Black hats |
+| `SHOP_LIVE_SELL_JACKETS` | Jackets |
+| `SHOP_LIVE_NAMED_JACKETS` | Names on jackets. Leave on while any named order is unfinished. |
+
+`SHOP_LIVE_PUBLIC_JACKETS` does not open sales. It lets paid jackets be made, so
+leave it on, along with the webhook, payment verification and fulfillment settings.
+
+If any paid order ends in `review_required` or `reconcile_required`, every product
+stops selling until it is resolved.
+
+#### Order emails
+
+`order_mail.py` sends the customer a confirmation and tracking links, and tells
+the club about each new order and any that get stuck. It is off until
+`SHOP_MAIL_USER` (a Gmail address) and `SHOP_MAIL_PASSWORD` (an app password for
+it, not the account password) are set on Render. Stripe sends its own receipt
+either way. Only the Stripe session ID and which messages were sent are stored.
+
+#### Jackets, plain and personalized
+
+Supersedes earlier notes here that say personalized jackets cannot be fulfilled.
+Set `SHOP_LIVE_NAMED_JACKETS=enabled` to sell them. All jackets need every
+standard jacket flag, `SHOP_ARTWORK_DIR`, and both original artwork files in that
+directory (upload them at `/owner/artwork` and `/owner/jacket-front`).
+
+- Checkout takes the size and name from a completed preview, which lasts 30
+  minutes, and signs them into the Stripe order. An expired preview is refused,
+  never replaced with an unnamed jacket.
+- Plain and personalized jackets print the same files, made by `production_art.py`.
+  The back logo is a 13" circle with its top edge fixed, to leave room for patches
+  below it. The synchronized Printful product and template keep an older 14.9" logo;
+  they only prove size, stock and price, and must not be ordered directly.
+- Previews use the same back and panels. `PREVIEW_GROUPS` in `server.py` picks the
+  models. Printful allows two renders a minute, so customers wait in line in the
+  order they arrived. Each new name takes one render; other sizes reuse its photos.
+- Printful does not accept the synchronized product's generated panels in a
+  custom order. `named_jacket.py` therefore orders the catalog variant with six
+  files by URL. Only the back depends on the name. The files are served from
+  unguessable `/jacket-print/` URLs and backs are deleted after 90 days.
+- Those URLs use `shop.steelcrownhistoricalfencing.com`, a custom domain of this
+  Render service, because Printful rejects file hosts containing "printful".
+  Its DNS record (CNAME to the service's onrender.com name) must stay in place.
+- The worker creates a draft, waits while Printful downloads the files, and
+  confirms only if the MD5 Printful reports for each panel matches our file.
+  Anything else becomes `review_required`.
+- `/owner/jacket-draft` creates an unconfirmed Printful draft for a size and
+  name and compares Printful's files with ours. It cannot confirm an order.
+- If the artwork or layout changes, change `VERSION` in `named_jacket.py`,
+  because Printful caches files by URL.

@@ -1,4 +1,7 @@
-"""Pinned standard jacket synchronization, independent of personalized previews.
+"""Pinned synchronized jacket: proves size, stock and price, not the artwork.
+
+Live jackets print the files in named_jacket.py. The synchronized product still
+has the older, larger back logo and must not be ordered directly.
 
 Printful generated these native files from the existing reviewed template on
 publication. Printful returns null hashes for its generated files, so pin all
@@ -26,14 +29,14 @@ def jacket_quote(lines):
     try:
         q=cart_quote(lines)
         if (len(q["lines"])==1 and q["lines"][0]["product"]=="team-jacket"
-            and q["lines"][0]["name"]=="" and q["lines"][0]["preview_id"]==""):
+            and bool(q["lines"][0]["name"])==bool(q["lines"][0]["preview_id"])):
             return q
     except CheckoutError:
         pass
-    raise ProductionHold("Only the standard unnamed jacket is released.")
+    raise ProductionHold("Invalid live jacket order.")
 
-def jacket_line(size,quantity):
-    return {"product":"team-jacket","size":size,"quantity":quantity,"name":"","preview_id":""}
+def jacket_line(size,quantity,name="",preview_id=""):
+    return {"product":"team-jacket","size":size,"quantity":quantity,"name":name,"preview_id":preview_id}
 
 def match_design(item):
     try:
@@ -73,12 +76,3 @@ def approved_jacket_items(quote,catalog):
 
 def is_jacket(lines):
     return isinstance(lines,list) and bool(lines) and isinstance(lines[0],dict) and lines[0].get("product")=="team-jacket"
-
-def order_item_matches(actual,expected,check_stock):
-    try:
-        ids={sid:vid for vid,sid in VARIANTS.values()}
-        sid=expected["sync_variant_id"]
-        return (sid in ids and actual["sync_variant_id"]==sid and actual["variant_id"]==ids[sid]
-                and actual["quantity"]==expected["quantity"] and match_design(actual)
-                and (not check_stock or (actual["out_of_stock"] is False and actual["discontinued"] is False)))
-    except (KeyError,TypeError,ValueError):return False

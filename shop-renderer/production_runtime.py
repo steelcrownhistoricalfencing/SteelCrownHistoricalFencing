@@ -10,6 +10,8 @@ from production_orders import ApprovedHat, PrintfulProduction, ProductionWorker,
 from production_payment import ProductionStripeReader, hat_quote
 from production_preflight import ProductionHold
 from production_queue import ProductionQueue
+from named_jacket import PrintArt
+from order_mail import OrderMail
 
 def approved_manifest(env):
     try:
@@ -32,6 +34,8 @@ class ProductionRuntime:
     def __init__(self, env=None):
         self.env = os.environ if env is None else env
         self.queue = None
+        self.art = None
+        self.mail = None
         self._start_lock = threading.Lock()
         self._thread = None
         self._recovery_thread = None
@@ -56,10 +60,14 @@ class ProductionRuntime:
                 provider.verify_order_access()
                 approved_items(hat_quote([{"product":"dad-hat","quantity":1,"color":color}
                                          for color in approved]),provider.product(),approved)
+                directory = self.env.get("SHOP_ARTWORK_DIR", "")
+                if self.env.get("SHOP_LIVE_PUBLIC_JACKETS") == "enabled" and directory:
+                    self.art = PrintArt(directory, reader.secret)
                 worker = ProductionWorker.open_mounted(provider,
                     self.env.get("SHOP_LIVE_LEDGER_DIR",""), approved, reader.secret,
-                    reader.verified_plan, registration_verified=True)
+                    reader.verified_plan, registration_verified=True, art=self.art)
                 self.queue = ProductionQueue(worker.ledger, reader, worker)
+                self.mail = OrderMail(self.env, worker.ledger, reader, provider)
                 self._thread = threading.Thread(target=self._loop,name="live-order-queue",daemon=True)
                 self._thread.start()
                 return True
@@ -83,7 +91,8 @@ class ProductionRuntime:
     def _loop(self):
         while self.enabled():
             try:
-                if self.queue is None or not self.queue.run_one():
+                # Orders first. Email only when no order needs work.
+                if self.queue is None or not (self.queue.run_one() or self.mail.run_one()):
                     time.sleep(5)
             except Exception:
                 # Never disclose payment IDs, provider payloads or credentials.

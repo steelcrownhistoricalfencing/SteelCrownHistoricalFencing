@@ -1,4 +1,4 @@
-"""Public standard-hat checkout, limited initial release.
+"""Public hat and jacket checkout. Each product has its own sales switch.
 
 The public UI is on the same TLS backend as the order API. An expiring keyed
 form token and a durable single-use claim prevent POST replay from creating
@@ -11,14 +11,16 @@ import secrets
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from checkout import CheckoutError, digest
+from checkout import CheckoutError, PREVIEW, digest
 from live_pilot import FIELDS, payment_page
 from owner_review import ORIGIN, document, esc
 from production_checkout import ProductionCheckout
 from production_orders import LIVE_SESSION
 from shipping import STATES, full_destination
+from named_jacket import FLAG as NAMED_FLAG
 from standard_jacket import VARIANTS, jacket_line
 
+SELL_JACKETS = "SHOP_LIVE_SELL_JACKETS"
 CHECKOUT_PATH = "/shop/black-hat"
 JACKET_PATH = "/shop/team-jacket"
 JACKET_STATUS = "/shop/jacket-order"
@@ -82,7 +84,15 @@ def shell(title,body):
                     f'<nav><a href="{SHOP}">Return to shop</a></nav>')
 
 
-def order_form(token, quantity, size=None):
+def split_jacket(key):
+    """Size, preview ID and name from a signed jacket selection."""
+    size,_,rest=key.partition(":")
+    preview,_,name=rest.partition(":")
+    return size,preview,name
+
+
+def order_form(token, quantity, key=None):
+    size,_,lettering=split_jacket(key) if key else (None,"","")
     def field(name,label,autocomplete,maxlen=160,kind="text",required=True):
         return (f'<p><label for="{name}">{label}</label><br><input id="{name}" name="{name}" '
                 f'type="{kind}" autocomplete="{autocomplete}" maxlength="{maxlen}" '
@@ -91,11 +101,11 @@ def order_form(token, quantity, size=None):
     title="Steel Crown Team Jacket" if size else "Black dad hat"
     label=f"{title} · {size}" if size else title
     path=JACKET_PATH if size else CHECKOUT_PATH
-    selector=f"Jacket:{size}" if size else "Black"
+    selector=f"Jacket:{key}" if size else "Black"
     price=69 if size else 27
-    desc="Standard jacket, no personalized lettering." if size else "Embroidered crown, adjustable fit."
+    desc=(f"Name on the back: {lettering}. It will be printed exactly as shown, so check the spelling." if lettering else "Standard jacket, no personalized lettering.") if size else "Embroidered crown, adjustable fit."
     return shell("Order your Steel Crown jacket" if size else "Order your Steel Crown hat",
-        f'<article><h2>{quantity} × {esc(label)} · ${quantity*price:.2f}</h2><p>{desc} '
+        f'<article><h2>{quantity} × {esc(label)} · ${quantity*price:.2f}</h2><p>{esc(desc)} '
         'US delivery only. Shipping and applicable sales tax are added before payment.</p>'
         f'<p><a href="{SHOP}{"team-jacket/" if size else "cart/"}">Edit your selection</a></p></article>'
         f'<article><form method="post" action="{path}">'
@@ -106,23 +116,25 @@ def order_form(token, quantity, size=None):
         +f'<p><label for="state">State</label><br><select required id="state" name="state"><option value="">Select state</option>{states}</select></p>'
         +field("postal_code","ZIP code","shipping postal-code",10)
         +f'<p>Our products are made to order. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> for problems with an order, cancellation or return questions. '
-        'Your email and payment details are processed by Stripe; your name and shipping address are shared with Printful for delivery. '
+        'We use your email only for your receipt and messages about this order. Payment details are processed by Stripe; your name and shipping address are shared with Printful for delivery. '
         'Review the final total before paying.</p><button class="primary">Continue to secure payment</button></form></article>')
 
 
 class PublicHats:
-    def __init__(self,runtime,shipping,*,clock=time.time,producer=ProductionCheckout):
+    def __init__(self,runtime,shipping,*,clock=time.time,producer=ProductionCheckout,previews=None):
+        self.previews=previews
         self.runtime,self.shipping,self.clock,self.producer=runtime,shipping,clock,producer
 
-    def ready(self):
+    def _open(self):
+        """Everything needed to take any order, whichever product is on sale."""
         env=self.runtime.env
-        if not (env.get("SHOP_LIVE_PUBLIC_HATS")=="enabled" and env.get("SHOP_LIVE_CHECKOUT")=="enabled"
+        if not (env.get("SHOP_LIVE_CHECKOUT")=="enabled"
                 and self.runtime.enabled()
                 and re.fullmatch(r"pk_live_[A-Za-z0-9_]{16,}",env.get("STRIPE_LIVE_PUBLISHABLE_KEY",""))):
             return False
         try:
             queue=self.runtime.queue
-            if queue is None or "Black" not in queue.worker.approved:
+            if queue is None:
                 return False
             # Pause new purchases when an existing paid order needs reconciliation.
             counts=queue.status_counts()
@@ -130,8 +142,21 @@ class PublicHats:
         except Exception:
             return False
 
+    def ready(self):
+        """Hats are on sale."""
+        return (self.runtime.env.get("SHOP_LIVE_PUBLIC_HATS")=="enabled" and self._open()
+                and "Black" in self.runtime.queue.worker.approved)
+
     def jacket_ready(self):
-        return self.ready() and self.runtime.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled"
+        # SHOP_LIVE_PUBLIC_JACKETS lets paid jackets be made; SELL opens sales.
+        # Closing sales must never strand an order that is already paid.
+        return (self.runtime.env.get(SELL_JACKETS)=="enabled" and self._open()
+                and self.runtime.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled"
+                and getattr(self.runtime.queue.worker,"art",None) is not None)
+
+    def named_ready(self):
+        return (self.jacket_ready() and self.runtime.env.get(NAMED_FLAG)=="enabled"
+                and self.previews is not None)
 
     def _form_token(self,secret,quantity,size=None):
         now=int(self.clock())
@@ -151,21 +176,47 @@ class PublicHats:
     def status_token(secret,nonce):
         return nonce+"."+signature(secret,"public-status:"+nonce)
 
-    def _status_page(self,queue,token,jacket=False):
+    def _status_page(self,queue,token,jacket=False,*,resume=False,nonce=None):
         m=STATUS_RE.fullmatch(token)
         if not m or not hmac.compare_digest(token,self.status_token(queue.reader.secret,m[1])):
             raise CheckoutError(404,"Order reference not found.")
         state,sid=PublicSlots(queue.ledger).status(m[1])
         if state is None:
             raise CheckoutError(404,"Order reference not found.")
+        result=None
+        status_path=(JACKET_STATUS if jacket else STATUS_PATH)+"?token="+token
+        if state=="awaiting_payment" and sid:
+            try:
+                stripe_state,result=queue.reconcile_public_status(sid,jacket=jacket)
+                if stripe_state=="paid":
+                    state,_=PublicSlots(queue.ledger).status(m[1])
+                else:
+                    state=stripe_state
+            except Exception:
+                state="status_unavailable"
+        can_resume=(state=="open_unpaid" and result is not None and
+                    (self.jacket_ready() if jacket else self.ready()))
+        if resume and can_resume:
+            return payment_page(result,self.runtime.env["STRIPE_LIVE_PUBLISHABLE_KEY"],nonce,
+                                public=True,return_path=status_path),True
         labels={"reserved":"Checkout was not completed. Contact us before starting another order.",
-                "awaiting_payment":"Waiting for payment verification. Your order is not confirmed yet.",
+                "awaiting_payment":"Payment status is unavailable. Please check again.",
+                "open_unpaid":"Stripe has not received a completed payment for this checkout.",
+                "expired":"This checkout expired without a completed payment.",
+                "payment_pending":"Stripe is still processing your payment. Do not pay again.",
+                "status_unavailable":"We could not verify payment with Stripe. Do not pay again yet.",
                 "queued":"Payment notification received. We are verifying your order.",
                 "processing":"Your order is being verified for production.",
                 "submitted_verified":"Your order has been submitted to Printful for fulfillment.",
                 "review_required":"Your order needs review. Please contact us.",
                 "reconcile_required":"Your order needs review. Please contact us."}
         extra=""
+        if can_resume:
+            extra+=f'<p><a class="primary" href="{esc(status_path)}&amp;resume=1">Resume secure payment</a></p><p>This reopens the same checkout, not a second order.</p>'
+        elif state=="expired":
+            extra+="<p>No completed payment is recorded for this checkout. You can return to the shop to start a new order.</p>"
+        elif state in {"status_unavailable","payment_pending","awaiting_payment","queued","processing"}:
+            extra+=f'<p><a href="{esc(status_path)}">Refresh status</a></p>'
         if state=="submitted_verified" and sid:
             try:
                 ref="sc-"+digest("live:"+sid)[:24]
@@ -183,7 +234,7 @@ class PublicHats:
         if not jacket and state in {"submitted_verified","queued","processing","review_required","reconcile_required"}:
             extra+=f'<p><a href="{SHOP}?clear_live_cart=1">Return to shop and clear your cart</a></p>'
         return shell("Order status",f'<article><h2>{esc(labels.get(state,"Your order needs review."))}</h2>{extra}'
-                     f'<p>Bookmark this page to check fulfillment and tracking. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> for help.</p></article>')
+                     f'<p>Bookmark this page to check fulfillment and tracking. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> for help.</p></article>'),False
 
     def handle(self,environ,start_response):
         nonce=secrets.token_urlsafe(24);payment=False;form_page=False
@@ -206,8 +257,14 @@ class PublicHats:
             queue=self.runtime.queue
             # Existing customer status remains accessible if new checkout is paused.
             if path in {STATUS_PATH,JACKET_STATUS} and method=="GET" and queue is not None:
-                query=parse_qs(environ.get("QUERY_STRING","")[:512],max_num_fields=2)
-                return respond(200,self._status_page(queue,query.get("token",[""])[0],path==JACKET_STATUS))
+                # Stripe may append redirect parameters; they are never used
+                # to establish payment, a session ID, or a customer identity.
+                query=parse_qs(environ.get("QUERY_STRING","")[:4096],max_num_fields=12)
+                if len(query.get("token",[]))!=1:
+                    raise CheckoutError(404,"Order reference not found.")
+                body,payment=self._status_page(queue,query["token"][0],path==JACKET_STATUS,
+                                               resume=query.get("resume")==["1"],nonce=nonce)
+                return respond(200,body)
             jacket=path==JACKET_PATH
             if path not in {CHECKOUT_PATH,JACKET_PATH} or not (self.jacket_ready() if jacket else self.ready()) or queue is None:
                 raise CheckoutError(503,"Real merchandise orders are not available at the moment.")
@@ -223,6 +280,13 @@ class PublicHats:
                     sizes=query.get("size",[""])
                     if len(sizes)!=1 or sizes[0] not in VARIANTS:raise CheckoutError(400,"Choose a valid jacket size.")
                     size=sizes[0]
+                    preview=query.get("preview",[""])[0]
+                    if preview:
+                        if not self.named_ready():raise CheckoutError(503,"Personalized jackets are not available at the moment.")
+                        design=self.previews(preview) if PREVIEW.fullmatch(preview) else None
+                        if design is None or design[0]!=size or not design[1]:
+                            raise CheckoutError(409,"Your jacket preview has expired. Return to the shop and create it again.")
+                        size=f"{size}:{preview}:{design[1]}"
                 return respond(200,order_form(self._form_token(secret,quantity,size),quantity,size))
             if method!="POST" or environ.get("HTTP_ORIGIN")!=ORIGIN:
                 raise CheckoutError(403,"Invalid checkout request.")
@@ -238,12 +302,14 @@ class PublicHats:
                 raise CheckoutError(400,"Choose between 1 and 5 items.")
             quantity=int(f["quantity"])
             size=f["color"].removeprefix("Jacket:") if jacket and f["color"].startswith("Jacket:") else None
-            if jacket and size not in VARIANTS:raise CheckoutError(400,"Choose a valid jacket size.")
+            if jacket and (size is None or split_jacket(size)[0] not in VARIANTS):raise CheckoutError(400,"Choose a valid jacket size.")
             form_nonce=self._check_token(secret,f["csrf"],quantity,size)
             if (not jacket and f["color"]!="Black") or not 1<=len(f["name"])<=160 or any(ord(c)<32 or ord(c)==127 for c in f["name"]):
                 raise CheckoutError(400,"Enter a valid recipient name and product selection.")
             if not 1<=len(f["email"])<=254 or not re.fullmatch(r"[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+\.[^\s@\x00-\x1f\x7f]+",f["email"]):
                 raise CheckoutError(400,"Enter a valid receipt email.")
+            if jacket and split_jacket(size)[2] and not self.named_ready():
+                raise CheckoutError(503,"Personalized jackets are not available at the moment.")
             address={"country":"US",**{k:f[k] for k in ("line1","line2","city","state","postal_code")}}
             full_destination(address)
             slots=PublicSlots(queue.ledger)
@@ -253,8 +319,9 @@ class PublicHats:
             if result!="reserved":
                 raise CheckoutError(409,"This checkout was already opened. Do not submit a duplicate order.")
             status_path=(JACKET_STATUS if jacket else STATUS_PATH)+"?token="+self.status_token(secret,form_nonce)
-            producer=self.producer(queue.reader,queue.worker.provider,self.shipping,queue.worker.approved,env=self.runtime.env)
-            lines=[jacket_line(size,quantity)] if jacket else [{"product":"dad-hat","quantity":quantity,"color":"Black"}]
+            producer=self.producer(queue.reader,queue.worker.provider,self.shipping,queue.worker.approved,env=self.runtime.env,art=getattr(queue.worker,"art",None))
+            jacket_size,preview,lettering=split_jacket(size) if jacket else (None,"","")
+            lines=[jacket_line(jacket_size,quantity,lettering,preview)] if jacket else [{"product":"dad-hat","quantity":quantity,"color":"Black"}]
             result=producer.create(lines,f["name"],address,
                                    customer_email=f["email"],max_total=50000 if jacket else MAX_TOTAL,return_url=ORIGIN+status_path)
             slots.attach(form_nonce,result["session_id"])
@@ -265,3 +332,4 @@ class PublicHats:
             return respond(e.code,shell("Steel Crown checkout",f'<article><p>{esc(e.message)}</p></article>'))
         except Exception:
             return respond(503,shell("Steel Crown checkout",'<article><p>Checkout could not be prepared. No payment has been taken by this form. Please return to the shop.</p></article>'))
+

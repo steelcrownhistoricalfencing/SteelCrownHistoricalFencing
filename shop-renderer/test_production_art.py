@@ -31,6 +31,10 @@ class ProductionCandidateTests(unittest.TestCase):
         self.assertEqual(named.mode,"RGB")
         self.assertAlmostEqual(named.info["dpi"][0],150,places=1)
         # Name is above the logo; pixels in logo area are bit-for-bit identical.
+        x0,y0,x1,y1=(v/150 for v in blank.convert("L").point(lambda p:255*(p>70)).getbbox())
+        self.assertAlmostEqual(x1-x0,13,delta=.1)  # inches, owner's choice
+        self.assertAlmostEqual(y0,11.05,delta=.1)
+        self.assertLess(y1,24.7)  # leaves room for patches
         region=(0,1600,CANVAS_SIZE[0],CANVAS_SIZE[1])
         self.assertEqual(named.crop(region).tobytes(),blank.crop(region).tobytes())
         self.assertTrue(named.crop((0,1000,CANVAS_SIZE[0],1600)).getbbox())

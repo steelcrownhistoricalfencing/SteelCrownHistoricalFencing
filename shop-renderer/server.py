@@ -9,13 +9,12 @@ import secrets
 import threading
 import time
 import unicodedata
-from collections import deque
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 from checkout import Checkout, CheckoutError
 from shipping import ShippingQuotes
 from shipping_checkout import update_quote
@@ -25,6 +24,8 @@ from jacket_proof_store import ProofStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 from production_runtime import ProductionRuntime
 from live_pilot import LivePilot, PATH as LIVE_PILOT_PATH
+from named_jacket import ROUTE as PRINT_ROUTE
+from jacket_draft import JacketDraft, PATH as JACKET_DRAFT_PATH
 from public_hats import PublicHats, CHECKOUT_PATH, STATUS_PATH, CONFIG_PATH, JACKET_PATH, JACKET_STATUS
 
 LOG = logging.getLogger("gunicorn.error")
@@ -41,8 +42,16 @@ ROOT = Path(__file__).resolve().parent
 ORIGINS = {"https://steelcrownhistoricalfencing.com", "https://www.steelcrownhistoricalfencing.com"}
 POLL_INTERVAL = 12
 JOB_TTL = 1800
-MAX_JOBS = 30
-MAX_BYTES = 24 * 1024 * 1024
+MAX_JOBS = 300
+# Printful renders two mockups a minute for this account. Others wait in line.
+RENDERS_PER_MINUTE = 2
+# Counted from when Printful got the request. Asking early costs another minute.
+RENDER_WINDOW = 62
+MAX_WAITING = 30
+# A customer who closed the page stops polling and loses their place.
+# Browsers slow background tabs to about one request a minute.
+ABANDONED = 90
+ARTWORK_WAIT = 20
 PANEL_LIMIT = 4 * 1024 * 1024
 TEMPLATE_REVISION = 1797969863
 PANEL_PLACEMENTS = {"front", "back", "sleeve_right", "sleeve_left", "details"}
@@ -155,25 +164,6 @@ def panel_url(url):
     # Exact Printful-controlled storage observed in the authenticated response.
     return host == "printful-upload.s3-accelerate.amazonaws.com" or host.endswith(".printful.com") or host.endswith(".printfulcdn.com")
 
-def panel_refs(result, variant):
-    refs = {}
-    for panel in result.get("printfiles") or []:
-        placement, url = panel.get("placement"), panel.get("url")
-        ids = panel.get("variant_ids") or []
-        if placement not in PANEL_PLACEMENTS | {"label_inside"}:
-            continue
-        if variant not in ids:
-            # A native label can be shared across variants; do not take
-            # another specific variant's files.
-            if placement != "label_inside" or ids:
-                continue
-        if not panel_url(url) or placement in refs:
-            raise ApiError(409, "Printful returned unexpected panel artwork.")
-        refs[placement] = url
-    if not PANEL_PLACEMENTS.issubset(refs):
-        raise ApiError(409, "Printful did not return all five exterior jacket panels.")
-    return refs
-
 class PanelRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not panel_url(newurl):
@@ -192,57 +182,6 @@ def download_panel(url):
     except (URLError, TimeoutError, OSError):
         raise ApiError(502, "Could not retrieve the saved jacket artwork. Try again.") from None
 
-def personalize_back(data, name, font_path=FONT):
-    """Only modify the real 2000px Printful back panel; never a product photo."""
-    try:
-        with Image.open(io.BytesIO(data)) as source:
-            if not 1000 <= source.height <= 2200 or not 0.84 <= source.width/source.height <= 0.88:
-                raise ApiError(409, "Back panel dimensions have changed.")
-            im = source.convert("RGBA")
-        mask = im.convert("L").point(lambda x: 255 if x > 70 else 0)
-        bbox = mask.getbbox()
-        if not bbox:
-            raise ApiError(409, "Back logo is missing.")
-        x0,y0,x1,y1 = bbox
-        w,h = im.size
-        # Matched against the untouched, authenticated template's real panel.
-        target = (0.259,0.307,0.740,0.736)
-        actual = (x0/w,y0/h,x1/w,y1/h)
-        if any(abs(a-b)>0.018 for a,b in zip(actual,target)):
-            raise ApiError(409, "The back panel has changed. Name placement needs review.")
-        logo_width = x1-x0
-        box_width = round(logo_width*1.12)
-        box_height = round(logo_width*0.096)
-        center_x = (x0+x1)/2
-        bottom = y0-round(logo_width*0.08)
-        top = bottom-box_height
-        left = round(center_x-box_width/2)
-        right = round(center_x+box_width/2)
-        if min(top,left)<0 or right>w or bottom>=h or mask.crop((left,top,right,bottom)).getbbox():
-            raise ApiError(409, "The name area is not clear on this template.")
-        draw = ImageDraw.Draw(im)
-        font = None
-        for px in range(box_height*2, 11, -1):
-            candidate = ImageFont.truetype(str(font_path),px)
-            bounds = draw.textbbox((0,0),name,font=candidate)
-            if bounds[2]-bounds[0] <= box_width and bounds[3]-bounds[1] <= box_height:
-                font = candidate
-                break
-        if not font:
-            raise ApiError(400, "This name does not fit the print area.")
-        missing = bytes(font.getmask("\uffff"))
-        if any(not c.isspace() and bytes(font.getmask(c)) == missing for c in name):
-            raise ApiError(400, "One of these characters is not supported in the lettering font.")
-        draw.text((center_x-(bounds[2]+bounds[0])/2,top+(box_height-bounds[3]-bounds[1])/2),
-                  name,font=font,fill=(182,182,182,255))
-        buf=io.BytesIO()
-        im.save(buf,"PNG",optimize=True)
-        if buf.tell()>PANEL_LIMIT:
-            raise ApiError(413, "Personalized artwork is too large.")
-        return buf.getvalue()
-    except (OSError, ValueError, Image.DecompressionBombError):
-        raise ApiError(409, "The original print artwork could not be safely personalized.") from None
-
 def mockup_images(result, variant):
     images, seen = [], set()
     for m in result.get("mockups") or []:
@@ -258,19 +197,22 @@ def mockup_images(result, variant):
                 seen.add(url)
     return images[:12]
 
+PREVIEW_GROUPS = ("Flat","Ghost","Men's 2","Women's")
+
 class Renderer:
-    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, composer=personalize_back, candidate_composer=build_back_candidate, artwork_store=None):
+    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, candidate_composer=build_back_candidate, artwork_store=None, panels=None):
         self.remote, self.clock = remote, clock
-        self.downloader, self.composer = downloader, composer
+        self.downloader = downloader
         self.candidate_composer = candidate_composer
         self.artwork_store = artwork_store or ArtworkStore()
+        self.panels = panels or (lambda: None)
         self.source_lock = threading.Lock()
         self.source_cache = None
         self.lock = threading.RLock()
         self.jobs = {}
         self.by_design = {}
-        self.starts = deque()
-        self.seeds = {}
+        self.starts = []
+        self.rendered = {}
         self.metadata = None
         self.metadata_time = 0
         self.cooldown = 0
@@ -282,11 +224,10 @@ class Renderer:
                 job=self.jobs.pop(k)
                 if self.by_design.get(job["design"])==k:
                     self.by_design.pop(job["design"],None)
-        for key,seed in list(self.seeds.items()):
-            if now-seed["at"]>SEED_TTL:
-                self.seeds.pop(key,None)
-        while self.starts and now-self.starts[0]>=60:
-            self.starts.popleft()
+        for name,(at,_) in list(self.rendered.items()):
+            if now-at>JOB_TTL:
+                self.rendered.pop(name)
+        self.starts = [slot for slot in self.starts if now-slot["at"]<RENDER_WINDOW]
 
     def catalog(self):
         if self.metadata and self.clock()-self.metadata_time < 60:
@@ -322,10 +263,11 @@ class Renderer:
 
     def reserve(self):
         self.clean()
-        if self.clock()<self.cooldown or len(self.starts)>=2:
-            return False
-        self.starts.append(self.clock())
-        return True
+        if self.clock()<self.cooldown or len(self.starts)>=RENDERS_PER_MINUTE:
+            return None
+        slot = {"at":self.clock()}
+        self.starts.append(slot)
+        return slot
 
     def expected(self, variant, prints):
         maps=next((v["placements"] for v in prints.get("variant_printfiles",[]) if v["variant_id"]==variant),None)
@@ -340,11 +282,9 @@ class Renderer:
     def original_back_candidate(self, job):
         """Optional original-file proof for a mockup, never for fulfillment."""
         file_id = os.environ.get("PRINTFUL_BACK_SOURCE_FILE_ID", "")
-        if not self.source_lock.acquire(blocking=False):
+        if not self.source_lock.acquire(timeout=ARTWORK_WAIT):
             return None
         try:
-            if job["revision"] != TEMPLATE_REVISION:
-                return None
             prints = job["prints"]
             maps = next(v["placements"] for v in prints["variant_printfiles"]
                         if v["variant_id"] == job["variant"])
@@ -400,7 +340,7 @@ class Renderer:
             return candidate
         except (ApiError, CheckoutError, KeyError, StopIteration, TypeError, ValueError, OSError):
             # No exception text, signed URLs, names or image bytes in logs.
-            LOG.info("Original artwork candidate unavailable; using template preview artwork")
+            LOG.info("Original artwork candidate unavailable; preview refused")
             return None
         finally:
             self.source_lock.release()
@@ -417,103 +357,98 @@ class Renderer:
             if design in self.by_design:
                 job=self.jobs[self.by_design[design]]
                 if job["status"]!="failed":
+                    job["seen"]=self.clock()
                     return self.public(job)
                 self.by_design.pop(design)
-            if len(self.jobs)>=MAX_JOBS or sum(sum(map(len,j["art"].values())) for j in self.jobs.values())>MAX_BYTES*2:
-                raise ApiError(429,"The preview generator is busy. Please try again in a minute.")
+            if len(self.jobs)>=MAX_JOBS or len(self.waiting())>=MAX_WAITING:
+                raise ApiError(429,"Many people are creating previews right now. Please try again in a few minutes.")
             pid,variants,prints,t=self.catalog()
             if size not in variants:
                 raise ApiError(409,"This size is not available on the Printful template.")
-            variant=variants[size]
-            if name:
-                if t.get("updated_at")!=TEMPLATE_REVISION:
-                    raise ApiError(409,"The saved jacket design has changed and needs a new name-placement review.")
-                self.expected(variant,prints)
+            self.expected(variants[size],prints)
             key=secrets.token_urlsafe(24)
-            seed=self.seeds.get((size,t.get("updated_at")))
-            # Complete already queued work before accepting additional calls.
-            if self.clock()<self.cooldown or len(self.starts)>=2:
-                raise ApiError(429,"The preview generator is busy. Please try again in a minute.")
-            stage="named_ready" if name and seed else "template_ready"
-            job={"id":key,"design":design,"variant":variant,"created":self.clock(),
-                 "last_poll":self.clock(),"status":"pending","stage":stage,"art":{},"images":[],
-                 "prints":prints,"revision":t.get("updated_at"),"seed":seed}
+            job={"id":key,"design":design,"variant":variants[size],"created":self.clock(),"seen":self.clock(),
+                 "last_poll":self.clock(),"status":"pending","stage":"waiting","art":{},"images":[],"prints":prints}
             self.jobs[key]=job
             self.by_design[design]=key
         return self.submit(job)
 
+    def waiting(self):
+        """Jobs in line, oldest first, skipping customers who left the page."""
+        now=self.clock()
+        return [j for j in self.jobs.values() if j["stage"]=="waiting" and now-j["seen"]<=ABANDONED]
+
+    def complete(self,job,images):
+        job.update(images=images,status="completed",stage="completed",art={},created=self.clock())
+
+    def fail(self,job):
+        job.update(status="failed",stage="failed",art={})
+
     def submit(self,job):
         with self.lock:
-            stage=job["stage"]
-            if stage not in ("named_ready","template_ready") or not self.reserve():
+            if job["stage"]!="waiting":
+                return self.public(job)
+            self.clean()
+            done=self.rendered.get(job["design"][1])
+            if done:
+                # Printful's photos are the same for every size, so choosing
+                # another size with the same name needs no new render.
+                self.complete(job,done[1])
+                return self.public(job)
+            if any(j["stage"] in ("submitting","rendering") and j["design"][1]==job["design"][1] for j in self.jobs.values()):
+                return self.public(job)
+            slot=self.reserve() if self.waiting()[:1]==[job] else None
+            if slot is None:
                 return self.public(job)
             job["stage"]="submitting"
         try:
             prints=job["prints"]
-            payload={"variant_ids":[job["variant"]],"format":"jpg","width":2000}
-            groups=[g for g in ("Flat","Ghost","Men's") if g in prints.get("option_groups",[])]
+            expected=self.expected(job["variant"],prints)
+            base=os.environ.get("PUBLIC_BASE_URL","").rstrip("/")
+            urls=self.panels()
+            back=self.original_back_candidate(job)
+            if base!="https://steel-crown-printful-preview.onrender.com" or not urls or back is None:
+                raise ApiError(503,"The jacket artwork is not available. Please try again.")
+            with self.lock:
+                job["art"]={"back":back}
+            urls={**urls,"back":f"{base}/art/{job['id']}/back.png"}
+            payload={"variant_ids":[job["variant"]],"format":"jpg","width":2000,
+                     "product_options":{"stitch_color":"black"},"files":[]}
+            groups=[g for g in PREVIEW_GROUPS if g in prints.get("option_groups",[])]
             options=[o for o in ("Front","Back") if o in prints.get("options",[])]
             if groups:payload["option_groups"]=groups
             if options:payload["options"]=options
-            if stage=="template_ready":
-                payload["product_template_id"]=TEMPLATE_ID
-            else:
-                refs=job["seed"]["refs"]
-                expected=self.expected(job["variant"],prints)
-                base=os.environ.get("PUBLIC_BASE_URL","").rstrip("/")
-                if base!="https://steel-crown-printful-preview.onrender.com":
-                    raise ApiError(503,"Print artwork hosting is not configured yet.")
-                back=self.original_back_candidate(job)
-                artwork_source="original_source_candidate"
-                if back is None:
-                    back=self.composer(self.downloader(refs["back"]),job["design"][1])
-                    artwork_source="template_preview"
-                with self.lock:
-                    job["art"]={"back":back}
-                    job["artwork_source"]=artwork_source
-                payload["files"]=[]
-                for placement,url in refs.items():
-                    if placement not in expected or placement=="label_inside":
-                        # Native inside label is left to Printful. This trial
-                        # is a garment mockup, not a production print order.
-                        continue
-                    w,h=expected[placement]
-                    if placement=="back":
-                        url=f"{base}/art/{job['id']}/back.png"
-                    payload["files"].append({"placement":placement,"image_url":url,
-                        "position":{"area_width":w,"area_height":h,"width":w,"height":h,"left":0,"top":0}})
-                payload["product_options"]={"stitch_color":"black"}
+            for placement in sorted(PANEL_PLACEMENTS):
+                w,h=expected[placement]
+                payload["files"].append({"placement":placement,"image_url":urls[placement],
+                    "position":{"area_width":w,"area_height":h,"width":w,"height":h,"left":0,"top":0}})
             result=self.remote("POST",f"/mockup-generator/create-task/{BOMBER_PRODUCT_ID}",payload)
             if not result.get("task_key"):
                 raise ApiError(502,"Printful did not create a preview task.")
             with self.lock:
-                job["task_key"]=result["task_key"]
-                job["stage"]="template_pending" if stage=="template_ready" else "named_pending"
-                job["last_poll"]=self.clock()
+                slot["at"]=self.clock()
+                job.update(task_key=result["task_key"],stage="rendering",last_poll=self.clock())
                 return self.public(job)
         except ApiError as e:
             with self.lock:
-                job["art"]={}
                 if e.code==429:
                     self.cooldown=self.clock()+60
-                    job["stage"]=stage
+                    job.update(stage="waiting",art={})
                     return self.public(job)
-                job["status"]="failed"
-                job["stage"]="failed"
+                self.fail(job)
             raise
-        except (KeyError,ValueError,TypeError,OSError):
+        except Exception:
             with self.lock:
-                job["art"]={}
-                job["status"]="failed"
-                job["stage"]="failed"
+                self.fail(job)
             raise ApiError(502,"Unable to prepare the jacket preview.") from None
 
     def public(self,job):
+        line=self.waiting()
         return {"id":job["id"],"status":job["status"],"size":job["design"][0],
                 "personalized":bool(job["design"][1]),"images":job["images"],
-                "artwork_source":job.get("artwork_source"),
                 "poll_after_seconds":POLL_INTERVAL,
-                "phase":"preparing_artwork" if job["stage"] in ("template_ready","template_pending","named_ready","submitting") and job["design"][1] else "rendering"}
+                "phase":"waiting" if job["stage"]=="waiting" else "rendering",
+                "place_in_line":line.index(job)+1 if job in line else 0}
 
     def status(self,key):
         with self.lock:
@@ -521,16 +456,15 @@ class Renderer:
             job=self.jobs.get(key)
             if not job:
                 raise ApiError(404,"Preview expired. Generate a new one.")
-            if job["status"]!="pending":
-                return self.public(job)
-            stage=job["stage"]
-            ready=stage in ("template_ready","named_ready")
-            if not ready:
-                if stage not in ("template_pending","named_pending") or self.clock()-job["last_poll"]<POLL_INTERVAL:
+            job["seen"]=self.clock()
+            if job["stage"]=="rendering":
+                if self.clock()-job["last_poll"]<POLL_INTERVAL:
                     return self.public(job)
                 job["last_poll"]=self.clock()
                 task_key=job["task_key"]
-        if ready:
+            elif job["stage"]!="waiting":
+                return self.public(job)
+        if job["stage"]=="waiting":
             return self.submit(job)
         try:
             result=self.remote("GET","/mockup-generator/task?"+urlencode({"task_key":task_key}))
@@ -541,58 +475,40 @@ class Renderer:
                     self.cooldown=self.clock()+60
                     return self.public(job)
             raise
-        advance=False
         with self.lock:
-            if job["stage"]!=stage:
+            if job["stage"]!="rendering":
                 return self.public(job)
-            remote_status=result.get("status")
-            if remote_status=="completed":
-                if stage=="template_pending" and job["revision"]==TEMPLATE_REVISION:
-                    try:
-                        refs=panel_refs(result,job["variant"])
-                        seed={"refs":refs,"at":self.clock()}
-                        self.seeds[(job["design"][0],job["revision"])]=seed
-                        if job["design"][1]:
-                            job["seed"]=seed
-                            job["stage"]="named_ready"
-                            advance=True
-                    except ApiError:
-                        if job["design"][1]:
-                            job["status"]="failed"
-                            job["stage"]="failed"
-                            raise
-                if not advance:
-                    # Never present the unnamed seed as a personalized result.
-                    if stage=="template_pending" and job["design"][1]:
-                        job["status"]="failed"
-                        job["stage"]="failed"
-                        raise ApiError(409,"The saved template changed before rendering.")
-                    job["images"]=mockup_images(result,job["variant"])
-                    job["status"]="completed" if job["images"] else "failed"
-                    job["stage"]=job["status"]
-                    job["art"]={}
-                    job["seed"]=None
-                    LOG.info("Printful completed jacket preview with %d usable images",len(job["images"]))
-            elif remote_status in ("failed","error"):
-                job["status"]="failed"
-                job["stage"]="failed"
-                job["art"]={}
-                job["seed"]=None
-        if advance:
-            return self.submit(job)
-        return self.public(job)
+            if result.get("status")=="completed":
+                images=mockup_images(result,job["variant"])
+                LOG.info("Printful completed jacket preview with %d usable images",len(images))
+                if images:
+                    self.rendered[job["design"][1]]=(self.clock(),images)
+                    self.complete(job,images)
+                else:
+                    self.fail(job)
+            elif result.get("status") in ("failed","error"):
+                self.fail(job)
+            return self.public(job)
 
     def artwork(self,key,placement):
         with self.lock:
             self.clean()
             return self.jobs.get(key,{}).get("art",{}).get(placement)
 
+    def preview_design(self,key):
+        """The (size, name) a customer actually previewed, or None if expired."""
+        with self.lock:
+            self.clean()
+            job = self.jobs.get(key, {})
+            if job.get("status") == "completed":
+                return job["design"]
+            return None
+
     def approved_preview(self,size,name,key):
         with self.lock:
             self.clean()
             job = self.jobs.get(key, {})
-            return (job.get("status") == "completed" and job.get("design") == (size,name)
-                    and job.get("revision") == TEMPLATE_REVISION)
+            return (job.get("status") == "completed" and job.get("design") == (size,name))
 
 def application_factory(renderer=None, checkout=None, shipping=None, owner=None, production=None):
     renderer = renderer or Renderer()
@@ -600,8 +516,10 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
     shipping = shipping or ShippingQuotes(renderer)
     owner = owner or OwnerReview(checkout, renderer)
     production = production or ProductionRuntime()
+    renderer.panels = lambda: production.art.shared_urls() if getattr(production,"art",None) else None
     pilot = LivePilot(owner, production, shipping)
-    public_hats = PublicHats(production, shipping)
+    jacket_draft = JacketDraft(owner, production)
+    public_hats = PublicHats(production, shipping, previews=getattr(renderer,"preview_design",None))
     checkout.automatic_review = owner.auto_process
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
@@ -611,6 +529,8 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
             return public_hats.handle(environ,start_response)
         if path == LIVE_PILOT_PATH:
             return pilot.handle(environ, start_response)
+        if path == JACKET_DRAFT_PATH:
+            return jacket_draft.handle(environ, start_response)
         if path in {OWNER_PATH, ARTWORK_PATH, FRONT_ARTWORK_PATH, LIVE_READINESS_PATH}:
             return owner.handle(environ, start_response)
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options","nosniff"),
@@ -627,6 +547,16 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
             start_response(f"{code} {phrases[code]}",headers+[("Content-Type",content),("Content-Length",str(len(body)))])
             return [body]
         try:
+            print_url = PRINT_ROUTE.fullmatch(path)
+            if method in {"GET", "HEAD"} and print_url:
+                art = getattr(production, "art", None)
+                content = art.read(print_url[1],print_url[2]) if art is not None else None
+                if content is None:
+                    return send(404,{"error":"Not found"})
+                if method == "HEAD":
+                    start_response("200 OK",headers+[("Content-Type","image/png"),("Content-Length",str(len(content)))])
+                    return [b""]
+                return send(200,content,"image/png")
             proof_url = re.fullmatch(r"/jacket-proof/([0-9a-f]{64})/([a-z_]+)\.png",path)
             if method in {"GET", "HEAD"} and proof_url:
                 content = ProofStore(renderer.artwork_store.directory).read(proof_url[1],proof_url[2])
@@ -646,7 +576,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
                                                 environ.get("HTTP_STRIPE_SIGNATURE",""))
                 return send(code,data)
             if method == "GET" and path == CONFIG_PATH:
-                return send(200,{"available":public_hats.ready(),"jacket":public_hats.jacket_ready()})
+                return send(200,{"available":public_hats.ready(),"jacket":public_hats.jacket_ready(),"named_jacket":public_hats.named_ready()})
             if method == "GET" and path == "/api/config":
                 return send(200,{"connected":renderer.available(),
                                  "personalized_sizes":personalized_sizes(),
