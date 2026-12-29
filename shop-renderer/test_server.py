@@ -97,6 +97,18 @@ class RendererTest(unittest.TestCase):
             for j in reversed(jobs[3:]): status(j)
         self.assertEqual(self.backs[2:],["DAN","EVE"])
         self.assertEqual(status(jobs[2])["place_in_line"],1)  # and may return
+    def test_minute_starts_when_printful_gets_the_request(self):
+        fake=self.remote
+        def slow(method,path,body=None):
+            if method=="POST": self.now+=8  # drawing the back and sending it
+            return fake(method,path,body)
+        self.renderer.remote=slow
+        for n in ("ANN","BOB"): self.renderer.start("L",n)
+        cat=self.renderer.start("L","CAT")["id"]
+        sent=self.now-8  # Printful received Ann's request
+        while self.renderer.status(cat)["phase"]=="waiting": self.now+=1
+        self.assertGreater(self.now-8-sent,60)
+        self.assertLess(self.now-8-sent,65)
     def test_full_line_and_busy_printful(self):
         with patch("server.MAX_WAITING",1):
             for n in ("ANN","BOB","CAT"): self.renderer.start("L",n)
@@ -111,7 +123,7 @@ class RendererTest(unittest.TestCase):
         self.renderer.remote=remote
         j=self.renderer.start("L","ANN")
         self.assertEqual((j["status"],j["phase"],j["place_in_line"]),("pending","waiting",1))
-        self.now+=61
+        self.now+=63
         self.assertEqual(self.renderer.status(j["id"])["phase"],"rendering")
     def test_failure_is_reported_and_can_be_retried(self):
         with patch.object(self.renderer,"panels",side_effect=RuntimeError("secret detail")), self.assertRaises(ApiError) as ctx:

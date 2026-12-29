@@ -9,7 +9,6 @@ import secrets
 import threading
 import time
 import unicodedata
-from collections import deque
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
@@ -46,6 +45,8 @@ JOB_TTL = 1800
 MAX_JOBS = 300
 # Printful renders two mockups a minute for this account. Others wait in line.
 RENDERS_PER_MINUTE = 2
+# Counted from when Printful got the request. Asking early costs another minute.
+RENDER_WINDOW = 62
 MAX_WAITING = 30
 # A customer who closed the page stops polling and loses their place.
 # Browsers slow background tabs to about one request a minute.
@@ -210,7 +211,7 @@ class Renderer:
         self.lock = threading.RLock()
         self.jobs = {}
         self.by_design = {}
-        self.starts = deque()
+        self.starts = []
         self.rendered = {}
         self.metadata = None
         self.metadata_time = 0
@@ -226,8 +227,7 @@ class Renderer:
         for name,(at,_) in list(self.rendered.items()):
             if now-at>JOB_TTL:
                 self.rendered.pop(name)
-        while self.starts and now-self.starts[0]>=60:
-            self.starts.popleft()
+        self.starts = [slot for slot in self.starts if now-slot["at"]<RENDER_WINDOW]
 
     def catalog(self):
         if self.metadata and self.clock()-self.metadata_time < 60:
@@ -264,9 +264,10 @@ class Renderer:
     def reserve(self):
         self.clean()
         if self.clock()<self.cooldown or len(self.starts)>=RENDERS_PER_MINUTE:
-            return False
-        self.starts.append(self.clock())
-        return True
+            return None
+        slot = {"at":self.clock()}
+        self.starts.append(slot)
+        return slot
 
     def expected(self, variant, prints):
         maps=next((v["placements"] for v in prints.get("variant_printfiles",[]) if v["variant_id"]==variant),None)
@@ -396,7 +397,8 @@ class Renderer:
                 return self.public(job)
             if any(j["stage"] in ("submitting","rendering") and j["design"][1]==job["design"][1] for j in self.jobs.values()):
                 return self.public(job)
-            if self.waiting()[:1]!=[job] or not self.reserve():
+            slot=self.reserve() if self.waiting()[:1]==[job] else None
+            if slot is None:
                 return self.public(job)
             job["stage"]="submitting"
         try:
@@ -424,6 +426,7 @@ class Renderer:
             if not result.get("task_key"):
                 raise ApiError(502,"Printful did not create a preview task.")
             with self.lock:
+                slot["at"]=self.clock()
                 job.update(task_key=result["task_key"],stage="rendering",last_poll=self.clock())
                 return self.public(job)
         except ApiError as e:
