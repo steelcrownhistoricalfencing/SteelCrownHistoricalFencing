@@ -35,9 +35,11 @@ class JacketContract(TestCase):
         for field,value in [("width",1),("dpi",72),("status","waiting"),("type","unknown")]:
             v=variant("M");v["files"][0][field]=value
             self.assertFalse(match_design(v))
-    def test_personalization_blocked(self):
-        line=jacket_line("M",1);line.update(name="EXAMPLE",preview_id="x"*32)
-        with self.assertRaises(ProductionHold):jacket_quote([line])
+    def test_personalization_never_uses_the_standard_product(self):
+        named=jacket_line("M",1,"EXAMPLE","x"*32)
+        with self.assertRaises(ProductionHold):approved_jacket_items(jacket_quote([named]),catalog())
+        for bad in (jacket_line("M",1,"EXAMPLE"),jacket_line("M",1,"","x"*32)):
+            with self.assertRaises(ProductionHold):jacket_quote([bad])
     def test_signed_live_jacket(self):
         session,items,price=fixtures()
         lines=[jacket_line("M",1)]

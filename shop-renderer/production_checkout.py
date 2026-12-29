@@ -18,6 +18,7 @@ from production_orders import LIVE_SESSION, approved_items
 from production_payment import hat_quote, hold, require, sign_checkout_plan
 from production_preflight import ProductionHold
 from shipping import METHOD, full_destination
+from named_jacket import FLAG as NAMED_FLAG, is_named, unnamed
 from standard_jacket import PRICE_ID as JACKET_PRICE, is_jacket, jacket_quote, approved_jacket_items
 
 RETURN_URL = "https://steel-crown-printful-preview.onrender.com/owner/live-pilot"
@@ -29,7 +30,8 @@ def _shipping_address(address):
             "city": dest["city"], "line1": dest["address1"], "line2": dest.get("address2", "")}
 
 class ProductionCheckout:
-    def __init__(self, reader, provider, shipping, approved, *, env=None, clock=time.time):
+    def __init__(self, reader, provider, shipping, approved, *, env=None, clock=time.time, art=None):
+        self.art = art
         self.reader, self.provider, self.shipping, self.approved = reader, provider, shipping, approved
         self.env = os.environ if env is None else env
         self.clock = clock
@@ -60,10 +62,16 @@ class ProductionCheckout:
             require(not jacket or self.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled",
                     "Standard jacket checkout is not released.")
             quote = jacket_quote(lines) if jacket else hat_quote(lines)
+            if jacket and is_named(quote["lines"]):
+                require(self.env.get(NAMED_FLAG)=="enabled" and self.art is not None,
+                        "Personalized jacket checkout is not released.")
+                self.art.check(quote["lines"][0]["name"])
             address = _shipping_address(recipient_address)
             if jacket:
                 self.reader.verified_catalog(jacket=True)
-                items=approved_jacket_items(quote,self.provider.jacket_product())
+                # Lettering does not change Printful's price. The worker checks
+                # the real personalized item again before creating an order.
+                items=approved_jacket_items(unnamed(quote),self.provider.jacket_product())
                 rate=self.shipping.rates_for(quote,full_destination(address))[0]
             else:
                 self.reader.verified_catalog()

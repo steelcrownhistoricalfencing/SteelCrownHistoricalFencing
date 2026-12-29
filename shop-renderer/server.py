@@ -25,6 +25,7 @@ from jacket_proof_store import ProofStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 from production_runtime import ProductionRuntime
 from live_pilot import LivePilot, PATH as LIVE_PILOT_PATH
+from named_jacket import ROUTE as PRINT_ROUTE
 from public_hats import PublicHats, CHECKOUT_PATH, STATUS_PATH, CONFIG_PATH, JACKET_PATH, JACKET_STATUS
 
 LOG = logging.getLogger("gunicorn.error")
@@ -587,6 +588,15 @@ class Renderer:
             self.clean()
             return self.jobs.get(key,{}).get("art",{}).get(placement)
 
+    def preview_design(self,key):
+        """The (size, name) a customer actually previewed, or None if expired."""
+        with self.lock:
+            self.clean()
+            job = self.jobs.get(key, {})
+            if job.get("status") == "completed" and job.get("revision") == TEMPLATE_REVISION:
+                return job["design"]
+            return None
+
     def approved_preview(self,size,name,key):
         with self.lock:
             self.clean()
@@ -601,7 +611,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
     owner = owner or OwnerReview(checkout, renderer)
     production = production or ProductionRuntime()
     pilot = LivePilot(owner, production, shipping)
-    public_hats = PublicHats(production, shipping)
+    public_hats = PublicHats(production, shipping, previews=getattr(renderer,"preview_design",None))
     checkout.automatic_review = owner.auto_process
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
@@ -627,6 +637,16 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
             start_response(f"{code} {phrases[code]}",headers+[("Content-Type",content),("Content-Length",str(len(body)))])
             return [body]
         try:
+            print_url = PRINT_ROUTE.fullmatch(path)
+            if method in {"GET", "HEAD"} and print_url:
+                art = getattr(production, "art", None)
+                content = art.read(print_url[1],print_url[2]) if art is not None else None
+                if content is None:
+                    return send(404,{"error":"Not found"})
+                if method == "HEAD":
+                    start_response("200 OK",headers+[("Content-Type","image/png"),("Content-Length",str(len(content)))])
+                    return [b""]
+                return send(200,content,"image/png")
             proof_url = re.fullmatch(r"/jacket-proof/([0-9a-f]{64})/([a-z_]+)\.png",path)
             if method in {"GET", "HEAD"} and proof_url:
                 content = ProofStore(renderer.artwork_store.directory).read(proof_url[1],proof_url[2])
@@ -646,7 +666,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
                                                 environ.get("HTTP_STRIPE_SIGNATURE",""))
                 return send(code,data)
             if method == "GET" and path == CONFIG_PATH:
-                return send(200,{"available":public_hats.ready(),"jacket":public_hats.jacket_ready()})
+                return send(200,{"available":public_hats.ready(),"jacket":public_hats.jacket_ready(),"named_jacket":public_hats.named_ready()})
             if method == "GET" and path == "/api/config":
                 return send(200,{"connected":renderer.available(),
                                  "personalized_sizes":personalized_sizes(),

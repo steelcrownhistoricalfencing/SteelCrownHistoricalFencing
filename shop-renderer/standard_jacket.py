@@ -26,14 +26,14 @@ def jacket_quote(lines):
     try:
         q=cart_quote(lines)
         if (len(q["lines"])==1 and q["lines"][0]["product"]=="team-jacket"
-            and q["lines"][0]["name"]=="" and q["lines"][0]["preview_id"]==""):
+            and bool(q["lines"][0]["name"])==bool(q["lines"][0]["preview_id"])):
             return q
     except CheckoutError:
         pass
-    raise ProductionHold("Only the standard unnamed jacket is released.")
+    raise ProductionHold("Invalid live jacket order.")
 
-def jacket_line(size,quantity):
-    return {"product":"team-jacket","size":size,"quantity":quantity,"name":"","preview_id":""}
+def jacket_line(size,quantity,name="",preview_id=""):
+    return {"product":"team-jacket","size":size,"quantity":quantity,"name":name,"preview_id":preview_id}
 
 def match_design(item):
     try:
