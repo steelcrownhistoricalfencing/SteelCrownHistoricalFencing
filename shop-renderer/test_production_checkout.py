@@ -19,6 +19,8 @@ class Sessions:
         self.calls.append(("create", deepcopy(fields)))
         assert fields["permissions"] == {"update_shipping_details":"server_only"}
         assert fields["ui_mode"] == "elements"
+        assert fields["allowed_payment_method_types"] == ["card"]
+        assert fields["wallet_options"] == {"link":{"display":"never"}}
         assert fields["shipping_options"][0]["shipping_rate_data"]["fixed_amount"]["amount"] == 509
         assert fields["automatic_tax"]["enabled"] is True
         return Result({"id":SID,"livemode":True,"status":"open","payment_status":"unpaid",

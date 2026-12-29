@@ -96,6 +96,9 @@ class ProductionCheckout:
                       "integration_identifier": "live_hat_elements_lzqmnxpr",
                       "return_url": return_url,
                       "allowed_payment_method_types": ["card"],
+                      # Link also offers bank and Klarna payments. Fulfillment only
+                      # accepts card charges, so such an order would be paid but held.
+                      "wallet_options": {"link": {"display": "never"}},
                       "adaptive_pricing": {"enabled": False},
                       "allow_promotion_codes": False,
                       "automatic_tax": {"enabled": True},
