@@ -308,6 +308,7 @@ class NamedPublicTests(TestCase):
         self.queue.worker.art = object()
         self.designs = {PREVIEW: ("M", "O’BRIEN")}
         self.public.previews = self.designs.get
+        self.public.photos = {PREVIEW: "https://files.cdn.printful.com/back.jpg"}.get
 
     def form(self, query=f"size=M&quantity=1&preview={PREVIEW}"):
         return self.request(path=JACKET_PATH, query=query)
@@ -315,7 +316,10 @@ class NamedPublicTests(TestCase):
     def test_buys_exactly_the_previewed_name(self):
         r, b = self.form()
         self.assertTrue(r["status"].startswith("200"), b)
-        self.assertIn("Name on the back: O’BRIEN", b)
+        self.assertIn('Name on the back: <strong class="name">O’BRIEN</strong>', b)
+        self.assertIn("can't be returned", b)
+        self.assertIn('src="https://files.cdn.printful.com/back.jpg"', b)
+        self.assertIn("https://files.cdn.printful.com;", r["headers"]["Content-Security-Policy"])
         token = re.search(r'name="csrf" value="([^"]+)"', b)[1]
         fields = {**self.fields, "csrf": token}
         for key in ("M", f"M:{PREVIEW}:SMITH", f"M:{PREVIEW}:", f"L:{PREVIEW}:O’BRIEN"):

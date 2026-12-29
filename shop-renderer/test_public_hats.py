@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 from draft_ledger import DraftLedger
 from production_queue import ProductionQueue
 from public_hats import PublicHats, PublicSlots, HOURLY_MAX, CHECKOUT_PATH, STATUS_PATH
-from owner_review import ORIGIN
+from storefront import ORIGIN
 from test_production_payment import SID, SECRET
 
 PUBLIC_SID="cs_live_publicsyntheticnotreal"
@@ -89,7 +89,7 @@ class PublicTests(unittest.TestCase):
         self.assertTrue(r["status"].startswith("409"))
         self.producer.return_value.create.assert_called_once()
         r,b=self.request(path=STATUS_PATH,query="token="+status_token)
-        self.assertIn("expired without a completed payment",b)
+        self.assertIn("without a completed payment",b)
         self.assertNotIn(PUBLIC_SID,b)
         r,b=self.request(path=STATUS_PATH,query="token="+status_token[:-1]+"x")
         self.assertTrue(r["status"].startswith("404"))
@@ -102,7 +102,8 @@ class PublicTests(unittest.TestCase):
         _,b=self.request(method="POST",fields={**self.fields,"csrf":token})
         reference=self.producer.return_value.create.call_args.kwargs["return_url"].split("token=")[1]
         query="token="+reference
-        fake=self.producer.return_value.create.return_value
+        fake={**self.producer.return_value.create.return_value,"lines":[{"product":"dad-hat","color":"Black","quantity":1}]}
+        self.queue.reader.mail_details=lambda sid:dict(lines=fake["lines"],total=3474,email="secret@example.invalid",jacket=False)
         self.queue.reader.public_status.return_value=("open_unpaid",fake)
         r,b=self.request(path=STATUS_PATH,query=query)
         self.assertIn("Resume secure payment",b)
@@ -114,12 +115,15 @@ class PublicTests(unittest.TestCase):
         self.producer.return_value.create.assert_called_once()
         self.queue.reader.public_status.return_value=("expired",None)
         r,b=self.request(path=STATUS_PATH,query=query+"&resume=1")
-        self.assertIn("expired without a completed payment",b)
+        self.assertIn("without a completed payment",b)
         self.assertNotIn(fake["client_secret"],b)
         self.queue.reader.public_status.return_value=("paid",None)
         for _ in range(2):
             r,b=self.request(path=STATUS_PATH,query=query+"&session_id=forged&redirect_status=succeeded&payment_intent=forged")
-            self.assertIn("Payment notification received",b)
+            self.assertIn("Thank you for your order",b)
+            self.assertIn("$34.74",b)
+            self.assertIn("clear_live_cart=1",b)
+            self.assertNotIn("secret@example.invalid",b)
             self.assertNotIn(PUBLIC_SID,b)
         self.assertEqual(self.queue.status_counts(),{"queued":1})
         self.assertEqual(self.queue.reader.public_status.call_count,4)
@@ -135,9 +139,29 @@ class PublicTests(unittest.TestCase):
         self.assertNotIn("Resume secure payment",b)
         self.assertEqual(self.queue.status_counts(),{})
 
+    def test_paid_order_pages(self):
+        self.request(method="POST",fields={**self.fields,"csrf":self.token()})
+        query="token="+self.producer.return_value.create.call_args.kwargs["return_url"].split("token=")[1]
+        provider=self.queue.worker.provider;provider.store="1"
+        shipments=[]
+        provider.lookup=lambda ref:dict(external_id=ref,store=1,shipments=shipments)
+        def show(state):
+            with self.ledger.transaction() as db:
+                db.execute("INSERT OR REPLACE INTO live_payment_queue VALUES (?,?,1,0,0,'')",(PUBLIC_SID,state))
+            return self.request(path=STATUS_PATH,query=query)[1]
+        self.assertNotIn("email it to you",show("submitted_verified"))
+        self.runtime.mail=NS(enabled=lambda:True)
+        self.assertIn("email it to you",show("submitted_verified"))
+        self.assertIn("order again",show("review_required"))
+        shipments+=[{"tracking_url":None},{"tracking_url":"javascript:alert(1)"}]
+        self.assertNotIn("Track your package",show("submitted_verified"))
+        shipments.append({"tracking_url":"https://track.example/1"})
+        b=show("submitted_verified")
+        self.assertIn("on its way",b);self.assertIn('href="https://track.example/1"',b);self.assertNotIn("javascript:",b)
+
     def test_cart_quantity_signed_and_validated(self):
         r,b=self.request(query="quantity=3")
-        self.assertIn("3 × Black dad hat · $81.00",b)
+        self.assertIn("Steel Crown Dad Hat",b);self.assertIn("Quantity 3",b);self.assertIn("$81.00",b)
         token=re.search(r'name="csrf" value="([^"]+)"',b)[1]
         r,b=self.request(method="POST",fields={**self.fields,"csrf":token,"quantity":"2"})
         self.assertTrue(r["status"].startswith("403"))

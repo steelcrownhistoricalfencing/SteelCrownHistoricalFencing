@@ -81,16 +81,15 @@ def form_page(user, owner, colors):
         '<button class="primary">Calculate total and open checkout</button></form></article>')
 
 
-def payment_page(result, pk, nonce, *, public=False, return_path=PATH):
+def payment_page(result, pk, nonce, *, return_path=PATH, frame=None):
+    """The Stripe payment form. `frame` lays it out for the public shop."""
     totals = "".join(f'<li>{label}: <strong id="order-{key}">{dollars(result[key])}</strong></li>'
                      for key,label in (("subtotal","Merchandise"),("shipping","Shipping"),("tax","Sales tax"),("total","Total")))
     # Only Stripe-hosted fields receive card data. No form submission to our backend.
-    content = ('<p class="banner">Check the total below before paying. '
-                'Do not reload or leave this payment page until the payment finishes.</p>'
-                f'<article><ul>{totals}</ul><form id="pay" method="post">'
-                f'<div id="payment-element" data-publishable="{esc(pk)}" data-client-secret="{esc(result["client_secret"])}" data-return="{esc(return_path)}" data-total="{result["total"]}"></div>'
+    content = (f'<article class="card"><ul class="totals-list totals">{totals}</ul><form id="pay" method="post">'
+                f'<div id="payment-element" data-publishable="{esc(pk)}" data-client-secret="{esc(result["client_secret"])}" data-return="{esc(return_path)}" data-total="{result["total"]}" data-theme="{"night" if frame else "stripe"}"></div>'
                 '<p id="notice" role="status" aria-live="polite">Loading secure payment fields…</p>'
-                f'<button id="pay-button" type="submit" class="primary" disabled>Pay {dollars(result["total"])}</button></form></article>'
+                f'<button id="pay-button" type="submit" class="primary button" disabled>Pay {dollars(result["total"])}</button></form></article>'
                 f'<script nonce="{nonce}" src="https://js.stripe.com/endive/stripe.js"></script>'
                 f'<script nonce="{nonce}">' + """
 (async function(){
@@ -135,7 +134,8 @@ def payment_page(result, pk, nonce, *, public=False, return_path=PATH):
  function update(){ if(ready && actions && !submitting){btn.disabled=false;notice.textContent="Enter your payment details, then select Pay.";} }
  try{
    const stripe=Stripe(el.dataset.publishable);
-   const checkout=stripe.initCheckoutElementsSdk({clientSecret:Promise.resolve(el.dataset.clientSecret)});
+   const checkout=stripe.initCheckoutElementsSdk({clientSecret:Promise.resolve(el.dataset.clientSecret),
+     elementsOptions:{appearance:{theme:el.dataset.theme,variables:{colorPrimary:"#b9475c",borderRadius:"8px"}}}});
    const payment=checkout.createPaymentElement();
    payment.on("ready",()=>{ready=true;update();});
    payment.mount("#payment-element");
@@ -151,10 +151,10 @@ def payment_page(result, pk, nonce, *, public=False, return_path=PATH):
  }catch(e){console.error("Payment form failed to load:",e&&e.message);notice.textContent="Secure payment fields could not load. No new checkout will be created.";}
 })();
 </script>""")
-    if public:
-        return document("Secure checkout", '<p class="brand">STEEL CROWN</p><h1>Secure checkout</h1>' + content
-                        + f'<nav><a id="check-payment-status" hidden href="{esc(return_path)}">Check payment status</a> <a href="https://steelcrownhistoricalfencing.com/shop/">Return to shop</a></nav>')
-    return page(content)
+    if frame:
+        return frame(content + f'<p><a id="check-payment-status" hidden href="{esc(return_path)}">Check payment status</a></p>')
+    return page('<p class="banner">Check the total below before paying. '
+                'Do not reload or leave this payment page until the payment finishes.</p>' + content)
 
 
 class LivePilot:

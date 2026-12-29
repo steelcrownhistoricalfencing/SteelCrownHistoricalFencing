@@ -18,11 +18,11 @@ from production_orders import LIVE_SESSION, approved_items
 from production_payment import hat_quote, hold, require, sign_checkout_plan
 from production_preflight import ProductionHold
 from shipping import METHOD, full_destination
-from named_jacket import FLAG as NAMED_FLAG, is_named, unnamed
+from named_jacket import FLAG as NAMED_FLAG, PRINT_ORIGIN, is_named, unnamed
 from standard_jacket import PRICE_ID as JACKET_PRICE, is_jacket, jacket_quote, approved_jacket_items
 
 RETURN_URL = "https://steel-crown-printful-preview.onrender.com/owner/live-pilot"
-PUBLIC_RETURN = re.compile(r"https://steel-crown-printful-preview\.onrender\.com/shop/(?:hat-order|jacket-order)\?token=[0-9a-f]{32}\.[0-9a-f]{64}")
+PUBLIC_RETURN = re.compile(re.escape(PRINT_ORIGIN) + r"/shop/(?:hat-order|jacket-order)\?token=[0-9a-f]{32}\.[0-9a-f]{64}")
 
 def _shipping_address(address):
     dest = full_destination(address)
