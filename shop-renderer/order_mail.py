@@ -13,8 +13,8 @@ import time
 from urllib.parse import urlsplit
 
 from checkout import digest
-from public_hats import CONTACT, JACKET_STATUS, STATUS_PATH, PublicHats
-from owner_review import ORIGIN
+from public_hats import JACKET_STATUS, STATUS_PATH, PublicHats
+from storefront import CONTACT, ORIGIN
 
 EMAIL = re.compile(r"[^\s@<>,;\x00-\x1f\x7f]+@[^\s@<>,;\x00-\x1f\x7f]+\.[^\s@<>,;\x00-\x1f\x7f]+")
 STUCK = ("review_required", "reconcile_required")

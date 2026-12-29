@@ -288,7 +288,7 @@ class ProductionStripeReader:
                     and totals["amount_discount"] == 0 and totals["amount_shipping"] == shipping
                     and session["amount_total"] == quote["total"] + shipping + tax
                     and isinstance(client_secret,str) and client_secret.startswith(sid+"_secret_"))
-            return "open_unpaid", {"session_id":sid,"client_secret":client_secret,
+            return "open_unpaid", {"session_id":sid,"client_secret":client_secret,"lines":lines,
                                   "subtotal":quote["total"],"shipping":shipping,"tax":tax,
                                   "total":session["amount_total"]}
         except ProductionHold:

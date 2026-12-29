@@ -1,19 +1,17 @@
 # Shop catalog
 
-The shop is part of the MkDocs site. Orders are taken by the separate server in `shop-renderer/`. Black hats and team jackets can be sold for real when their sales switches are on; otherwise the pages show a test store that never charges anyone. See "Opening and closing sales" in `shop-renderer/README.md`.
+The shop is part of the MkDocs site. Orders are taken by the separate server in `shop-renderer/`, at `shop.steelcrownhistoricalfencing.com`. A product shows "coming soon" until its sales switch is on. See "Opening and closing sales" in `shop-renderer/README.md`.
 
-## Add a product
+## Add a product page
 
-These steps add a product to the site and the test store. Selling it for real also needs the live steps below.
+1. Export real mockups from Printful and save them as 1600 x 1600 WebP files in `Steel Crown Historical Fencing/assets/shop/`. Use product, color and view names. Never include customer names or order details.
+2. Add a card to `shop/index.md` and update the product count.
+3. Copy `shop/dad-hat.md` for a fixed design. Keep the gallery, photo dialog, "Shipping & returns" section and `data-shop-notice`. Put `data-buying hidden` on everything used to buy, so it only appears when the product is on sale.
+4. Use sizes, materials and fit from Printful's current product data. Check the size guide against Printful's `/products/<id>/sizes`, because named items can't be returned.
+5. List the page under Shop in `mkdocs.yml`, and change the `?v=` value there for any script or stylesheet you edit.
+6. Run `python -m mkdocs build --strict` and `python -m unittest discover -s shop-renderer`. Check the pages on a phone-sized screen, in both themes, and with sales open and closed.
 
-1. Export real mockups from Printful and optimize them as WebP files in `Steel Crown Historical Fencing/assets/shop/`. Use product/color/view names. Do not embed customer names or private order information.
-2. Add a product card with a descriptive image, link and verified product details in `shop/index.md`; update the visible product count.
-3. Add a Markdown page under `shop/` and list it under Shop in `mkdocs.yml`. Use the existing `sc-shop` layout, gallery, form, details and photo dialog from `shop/dad-hat.md`. Format the public product name, available variants, fit and material information from the provider.
-4. For a fixed-design item, use `data-sc-shop`, `data-product`, and the approved integer `data-price-cents`. Color radios must match `data-variant` on each photo button. Update the product-specific cart item and options, plus the cart's presentation and the authoritative server catalog and validation in `shop-renderer/checkout.py`. Never accept a price from a browser.
-5. For a personalized item, integrate with a separately verified preview API. The current server is pinned to the jacket template and must not be called for other products. The named jacket must have a recently completed preview matching its size and lettering at checkout.
-6. Run `python -m mkdocs build --strict` and `python -m unittest discover -s shop-renderer`. Navigate from Shop to the new page and back, test color switching, zoom, keyboard controls, size guidance, quantity/subtotal, cart edits and sandbox checkout as appropriate. Check light/dark themes and a phone-sized viewport. Verify generated previews use real Printful assets.
-
-Static display prices must match the server catalog. Cart totals are verified by the backend. The test checkout uses only Stripe test keys and never creates an order.
+Prices on pages must match the server. The server never accepts a price from a browser. If returns, shipping or privacy change, update `shop/policies.md` and the wording in `shop-renderer/storefront.py` and `public_hats.py`.
 
 ## Sell a product for real
 

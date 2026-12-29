@@ -511,6 +511,14 @@ leave it on, along with the webhook, payment verification and fulfillment settin
 If any paid order ends in `review_required` or `reconcile_required`, every product
 stops selling until it is resolved.
 
+#### Public pages
+
+Customers order at `https://shop.steelcrownhistoricalfencing.com`, a custom domain
+of this service. The same pages on the onrender.com address redirect there. Owner
+pages and the Stripe webhook stay on onrender.com. `storefront.py` holds the look
+and shared wording. The website no longer has a test cart or test checkout; the
+sandbox endpoints and owner sandbox queue remain on the server.
+
 #### Order emails
 
 `order_mail.py` sends the customer a confirmation and tracking links, and tells
