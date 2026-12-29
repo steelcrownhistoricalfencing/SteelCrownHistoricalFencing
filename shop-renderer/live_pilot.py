@@ -96,22 +96,31 @@ def payment_page(result, pk, nonce, *, public=False, return_path=PATH):
 (async function(){
  const el=document.getElementById("payment-element"), form=document.getElementById("pay"),
  btn=document.getElementById("pay-button"), notice=document.getElementById("notice");
- let actions=null, ready=false;
+ let actions=null, ready=false, submitting=false;
+ const statusLink=document.getElementById("check-payment-status");
+ function uncertain(){ if(statusLink) statusLink.hidden=false; notice.textContent="Stripe has not confirmed the payment. Check payment status before trying again."; }
  form.addEventListener("submit", async function(e){
    e.preventDefault();
-   if(!actions || !ready || btn.disabled) return;
-   btn.disabled=true; notice.textContent="Confirming payment…";
+   if(!actions || !ready || btn.disabled || submitting) return;
+   submitting=true; btn.disabled=true; notice.textContent="Confirming payment…";
    try {
-     const result=await actions.confirm();
+     const validated=await actions.validateElements();
+     if(validated.type==="error"){
+       notice.textContent=validated.error.message || "Check your payment details.";
+       submitting=false; btn.disabled=false; return;
+     }
+     if(validated.type!=="success" || validated.session.status.type!=="open"){uncertain(); return;}
+     const result=await actions.confirm({redirect:"if_required"});
      if(result.type==="error"){
        notice.textContent=result.error.message || "Payment could not be confirmed.";
-       btn.disabled=false;
-     }else{ location.replace(el.dataset.return); }
-   }catch(e){
-     notice.textContent="Payment status is uncertain. Do not start another checkout; return to the order status page.";
-   }
+       submitting=false; btn.disabled=false;
+       if(statusLink) statusLink.hidden=false;
+     }else if(result.type==="success" && result.session && result.session.status.type==="complete"){
+       location.replace(el.dataset.return);
+     }else{ uncertain(); }
+   }catch(e){ uncertain(); }
  });
- function update(){ if(ready && actions){btn.disabled=false;notice.textContent="Enter your payment details.";} }
+ function update(){ if(ready && actions && !submitting){btn.disabled=false;notice.textContent="Enter your payment details, then select Pay.";} }
  try{
    const stripe=Stripe(el.dataset.publishable);
    const checkout=stripe.initCheckoutElementsSdk({clientSecret:Promise.resolve(el.dataset.clientSecret)});
@@ -126,7 +135,7 @@ def payment_page(result, pk, nonce, *, public=False, return_path=PATH):
 </script>""")
     if public:
         return document("Secure checkout", '<p class="brand">STEEL CROWN</p><h1>Secure checkout</h1>' + content
-                        + f'<nav><a href="{esc(return_path)}">Check order status</a> · <a href="https://steelcrownhistoricalfencing.com/shop/">Return to shop</a></nav>')
+                        + f'<nav><a id="check-payment-status" hidden href="{esc(return_path)}">Check payment status</a> <a href="https://steelcrownhistoricalfencing.com/shop/">Return to shop</a></nav>')
     return page(content)
 
 
@@ -228,3 +237,4 @@ class LivePilot:
             # The slot is intentionally not released after any uncertain attempt.
             return respond(503,page('<article><p>Pilot preparation could not be verified. '
                 'If a checkout was reserved, it requires reconciliation before any retry.</p></article>'))
+
