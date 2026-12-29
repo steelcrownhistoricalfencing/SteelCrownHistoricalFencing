@@ -62,8 +62,9 @@ class ProductionCheckout:
             require(not jacket or self.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled",
                     "Standard jacket checkout is not released.")
             quote = jacket_quote(lines) if jacket else hat_quote(lines)
-            if jacket and is_named(quote["lines"]):
-                require(self.env.get(NAMED_FLAG)=="enabled" and self.art is not None,
+            if jacket:
+                require(self.art is not None, "Jacket print files are not available.")
+                require(not is_named(quote["lines"]) or self.env.get(NAMED_FLAG)=="enabled",
                         "Personalized jacket checkout is not released.")
                 self.art.check(quote["lines"][0]["name"])
             address = _shipping_address(recipient_address)

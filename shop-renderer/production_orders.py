@@ -21,7 +21,7 @@ from shipping import full_destination, HAT_EXTERNAL_ID, HAT_VARIANTS, METHOD
 from draft_ledger import DraftLedger, DraftObservation, LookupUnavailable
 from confirmation_ledger import ConfirmationLedger
 from production_preflight import ProductionHold, verify_production_contribution
-from standard_jacket import PRODUCT_ID as JACKET_PRODUCT_ID, FILES as JACKET_FILES, is_jacket, approved_jacket_items, order_item_matches, jacket_quote
+from standard_jacket import PRODUCT_ID as JACKET_PRODUCT_ID, FILES as JACKET_FILES, is_jacket, jacket_quote
 from named_jacket import FLAG as NAMED_FLAG, files_pending, is_named, is_named_item, named_item_matches, named_items
 
 CREATE = "/orders?confirm=false&update_existing=false"
@@ -232,7 +232,7 @@ def build_payload(plan, catalog, approved, art=None):
     jacket = is_jacket(plan.lines)
     quote = jacket_quote(plan.lines) if jacket else cart_quote(plan.lines)
     if jacket:
-        items = named_items(quote,catalog,art) if is_named(quote["lines"]) else approved_jacket_items(quote,catalog)
+        items = named_items(quote,catalog,art)
     else:
         items = approved_items(quote,catalog,approved)
     details = session["collected_information"]["shipping_details"]
@@ -264,13 +264,6 @@ def order_matches(order, payload, approved, store_id, *, check_stock=True, art=N
         if any(is_named_item(line) for line in payload["items"]):
             return (art is not None and len(payload["items"])==len(order["items"])==1
                     and named_item_matches(order["items"][0],payload["items"][0],art,check_stock))
-        # The jacket uses Printful-generated immutable six-panel file IDs,
-        # never the hat's embroidery manifest or a browser-supplied URL.
-        from standard_jacket import VARIANTS
-        jacket_ids={sid for _,sid in VARIANTS.values()}
-        if any(line.get("sync_variant_id") in jacket_ids for line in payload["items"]):
-            return (len(payload["items"])==len(order["items"])==1
-                    and order_item_matches(order["items"][0],payload["items"][0],check_stock))
         expected = Counter()
         for line in payload["items"]:
             expected[line["sync_variant_id"]] += line["quantity"]

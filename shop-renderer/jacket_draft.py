@@ -1,4 +1,4 @@
-"""Owner-only check of a personalized jacket as an unconfirmed Printful draft.
+"""Owner-only check of a jacket as an unconfirmed Printful draft.
 
 Printful charges only when an order is confirmed. Nothing here confirms one.
 Delete the draft in the Printful dashboard after looking at it.
@@ -47,7 +47,7 @@ class JacketDraft:
         self.owner, self.runtime = owner, runtime
 
     def create(self, worker, size, name):
-        quote = jacket_quote([jacket_line(size, 1, name, "d" * 32)])
+        quote = jacket_quote([jacket_line(size, 1, name, "d" * 32 if name else "")])
         reference = "sc-" + digest("draft-check:" + secrets.token_hex(16))[:24]
         items = named_items(quote, worker.provider.jacket_product(), worker.art)
         worker.provider.create({"external_id": reference, "recipient": RECIPIENT, "shipping": "STANDARD", "items": items})
@@ -68,7 +68,7 @@ class JacketDraft:
         return document("Jacket draft check", '<h1>Jacket draft check</h1>'
             '<p class="banner">Creates an unconfirmed Printful draft. It is not charged or manufactured. Delete it in Printful afterwards.</p>'
             + body + f'<article><form method="post" action="{PATH}"><input type="hidden" name="csrf" value="{esc(self.owner.csrf(user, "jacket-draft", "create"))}">'
-            f'<p><label>Size <select name="size">{sizes}</select></label></p><p><label>Name <input name="name" maxlength="18" required></label></p>'
+            f'<p><label>Size <select name="size">{sizes}</select></label></p><p><label>Name <input name="name" maxlength="18"></label> (blank for a plain jacket)</p>'
             '<button class="primary">Create draft</button></form></article>')
 
     def handle(self, environ, start_response):
@@ -87,7 +87,7 @@ class JacketDraft:
             if method == "POST" and environ.get("HTTP_ORIGIN") != ORIGIN:
                 raise CheckoutError(403, "Invalid request origin.")
             if not self.runtime.start() or self.runtime.queue.worker.art is None:
-                raise CheckoutError(503, "Personalized jacket fulfillment is not enabled.")
+                raise CheckoutError(503, "Jacket fulfillment is not enabled.")
             worker = self.runtime.queue.worker
             if method == "GET":
                 query = parse_qs(environ.get("QUERY_STRING", "")[:256], max_num_fields=3)
@@ -95,13 +95,13 @@ class JacketDraft:
             length = int(environ.get("CONTENT_LENGTH") or 0)
             if not 0 < length <= 2048:
                 raise CheckoutError(400, "Invalid request.")
-            fields = parse_qs(environ["wsgi.input"].read(length).decode(), max_num_fields=3, strict_parsing=True)
+            fields = parse_qs(environ["wsgi.input"].read(length).decode(), max_num_fields=3, strict_parsing=True, keep_blank_values=True)
             csrf, size, name = (fields[k][0] for k in ("csrf", "size", "name"))
             if not hmac.compare_digest(csrf.encode(), self.owner.csrf(user, "jacket-draft", "create").encode()):
                 raise CheckoutError(403, "Invalid request token.")
             name = normalized_name(name)
-            if size not in VARIANTS or not name:
-                raise CheckoutError(400, "Choose a size and enter a name.")
+            if size not in VARIANTS:
+                raise CheckoutError(400, "Choose a size.")
             reference = self.create(worker, size, name)
             return respond(303, "", [("Location", f"{PATH}?ref={reference}")])
         except CheckoutError as exc:

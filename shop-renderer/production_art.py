@@ -19,11 +19,12 @@ SOURCE_SHA256 = "4ed861a89dbf04d2d33acde0f98974c0453d110151ddaf04d83bf540419022f
 SOURCE_SIZE = (3000, 3000)
 CANVAS_SIZE = (4650, 5400)  # reviewed v1 Printful back printfile specification
 DPI = 150
-# Editor reported a displayed file width of 16.30" and height of 16.34".
-LOGO_SIZE = (2445, 2451)
-# Authenticated blank template mockup bounds, normalized to its canvas.
-# Placement still needs provider proof against all production sizes.
-TARGET = (0.259, 0.307, 0.740, 0.736)
+# Owner decision, December 2026: a 13" circle instead of the template's 14.9",
+# with the same top edge, leaving room to sew patches below it on every size.
+# Printful uses one print file for all sizes.
+LOGO_SIZE = (2132, 2137)
+# Visible logo bounds, normalized to the canvas.
+TARGET = (0.290, 0.307, 0.709, 0.681)
 FONT = Path(__file__).resolve().parent / "fonts" / "OpenSans-Bold.woff2"
 LETTER_COLOR = (182, 182, 182)
 

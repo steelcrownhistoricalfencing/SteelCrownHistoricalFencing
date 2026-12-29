@@ -10,7 +10,7 @@ from production_orders import ApprovedHat, PrintfulProduction, ProductionWorker,
 from production_payment import ProductionStripeReader, hat_quote
 from production_preflight import ProductionHold
 from production_queue import ProductionQueue
-from named_jacket import FLAG as NAMED_FLAG, PrintArt
+from named_jacket import PrintArt
 
 def approved_manifest(env):
     try:
@@ -59,7 +59,7 @@ class ProductionRuntime:
                 approved_items(hat_quote([{"product":"dad-hat","quantity":1,"color":color}
                                          for color in approved]),provider.product(),approved)
                 directory = self.env.get("SHOP_ARTWORK_DIR", "")
-                if self.env.get(NAMED_FLAG) == "enabled" and directory:
+                if self.env.get("SHOP_LIVE_PUBLIC_JACKETS") == "enabled" and directory:
                     self.art = PrintArt(directory, reader.secret)
                 worker = ProductionWorker.open_mounted(provider,
                     self.env.get("SHOP_LIVE_LEDGER_DIR",""), approved, reader.secret,

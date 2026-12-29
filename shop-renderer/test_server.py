@@ -1,14 +1,16 @@
 import io, json, os, unittest, hashlib
 from unittest.mock import patch
-from PIL import Image, ImageDraw, ImageChops
-from server import printful, Renderer, ApiError, application_factory, normalized_name, mockup_images, personalize_back, panel_refs, TEMPLATE_REVISION, PANEL_PLACEMENTS
+from server import printful, Renderer, ApiError, application_factory, normalized_name, mockup_images, TEMPLATE_REVISION, PANEL_PLACEMENTS
 
 class FakePrintful:
-    def __init__(self): self.calls = []
+    def __init__(self): self.calls, self.revision = [], TEMPLATE_REVISION
     def __call__(self, method, path, body=None):
         self.calls.append((method,path,body))
-        if path.startswith("/product-templates/"): return {"product_id":390,"available_variant_ids":[10880]}
-        if path.startswith("/mockup-generator/printfiles/"): return {"option_groups":["Flat","Model"],"options":["Front","Back"]}
+        if path.startswith("/product-templates/"): return {"product_id":390,"available_variant_ids":[10880],"updated_at":self.revision}
+        if path.startswith("/mockup-generator/printfiles/"): 
+            return {"variant_printfiles":[{"variant_id":10880,"placements":{p:204 for p in PANEL_PLACEMENTS}}],
+                    "printfiles":[{"printfile_id":204,"width":4650,"height":5400}],
+                    "option_groups":["Flat","Men's","Men's 2"],"options":["Front","Back"]}
         if path=="/mockup-generator/create-task/390": return {"task_key":"private-task"}
         if path.startswith("/mockup-generator/task?"): return {"status":"completed","mockups":[{"placement":"back","variant_ids":[10880],"mockup_url":"https://files.cdn.printful.com/test.jpg","extra":[{"url":"https://files.cdn.printful.com/test2.jpg","title":"Model back"}]}]}
         raise AssertionError(path)
@@ -18,80 +20,75 @@ class RendererTest(unittest.TestCase):
         self.now = 100
         self.remote = FakePrintful()
         self.renderer = Renderer(self.remote, lambda:self.now)
-    def test_template_real_payload_and_poll(self):
-        j=self.renderer.start("L","")
-        payload=self.remote.calls[-1][2]
-        self.assertEqual(payload["product_template_id"],112524645)
-        self.assertEqual(payload["width"],2000)
-        self.assertNotIn("files",payload)
-        self.assertNotIn("task_key",j)
-        self.assertEqual(self.renderer.start("L","")["id"],j["id"])
-        self.assertEqual(self.renderer.status(j["id"])["status"],"pending")
-        self.now+=12
-        final=self.renderer.status(j["id"])
-        self.assertEqual(final["status"],"completed")
-        self.assertEqual(len(final["images"]),2)
-        self.assertEqual(final["images"][1]["label"],"Model back")
-    def test_template_only_does_not_require_printfile_metadata(self):
-        fake = self.remote
-        def unavailable_prints(method, path, body=None):
+    def test_changed_template_or_missing_panel_sizes_blocks_preview(self):
+        self.remote.revision="changed"
+        with self.assertRaises(ApiError) as ctx: self.renderer.start("L","")
+        self.assertEqual(ctx.exception.code,409)
+        fake=FakePrintful()
+        def unavailable_prints(method,path,body=None):
             if path.startswith("/mockup-generator/printfiles/"):
-                raise ApiError(502, "Printfile metadata unavailable")
-            return fake(method, path, body)
-        renderer = Renderer(unavailable_prints, lambda:self.now)
-        self.assertEqual(renderer.start("L","")["status"],"pending")
-        self.assertEqual(fake.calls[-1][2]["variant_ids"],[10880])
-        self.assertNotIn("option_groups",fake.calls[-1][2])
-        with self.assertRaises(ApiError):
-            renderer.start("M","")
+                raise ApiError(502,"Printfile metadata unavailable")
+            return fake(method,path,body)
+        renderer=Renderer(unavailable_prints,lambda:self.now)
+        for size in ("L","M"):
+            with self.assertRaises(ApiError): renderer.start(size,"")
+        self.assertFalse([c for c in fake.calls if c[0]=="POST"])
     def test_missing_artwork_blocks_personal_name(self):
         with self.assertRaises(ApiError) as ctx: self.renderer.start("L","MINEWEASER")
         self.assertEqual(ctx.exception.code,409)
         self.assertEqual(self.remote.calls,[])
-    def test_genuine_personalized_two_stage_task(self):
+    def test_every_preview_shows_our_own_back(self):
+        """The template's own mockup has the older, larger logo: never return it."""
         refs={p:f"https://printful-upload.s3-accelerate.amazonaws.com/tmp/{p}.png" for p in PANEL_PLACEMENTS}
-        calls=[]
-        def fake(method,path,body=None):
-            calls.append((method,path,body))
-            if path.startswith("/product-templates/"):
-                return {"product_id":390,"available_variant_ids":[10880],"updated_at":TEMPLATE_REVISION}
-            if path.startswith("/mockup-generator/printfiles/"):
-                return {"variant_printfiles":[{"variant_id":10880,"placements":{p:204 for p in PANEL_PLACEMENTS}}],
-                        "printfiles":[{"printfile_id":204,"width":4650,"height":5400}],
-                        "option_groups":["Flat","Ghost","Men's"],"options":["Front","Back"]}
-            if method=="POST":
-                return {"task_key":"named" if "files" in body else "seed"}
-            if "task_key=seed" in path:
-                return {"status":"completed","mockups":[{"mockup_url":"https://files.cdn.printful.com/blank.jpg"}],
-                        "printfiles":[{"variant_ids":[10880],"placement":p,"url":url} for p,url in refs.items()]}
-            if "task_key=named" in path:
-                return {"status":"completed","mockups":[{"mockup_url":"https://files.cdn.printful.com/named.jpg"}]}
-            raise AssertionError(path)
-        renderer=Renderer(fake,lambda:self.now,downloader=lambda u:b"original back",composer=lambda b,n:b"personalized back")
-        with patch.dict(os.environ,{"PERSONALIZATION_TEST_SIZES":"L","PUBLIC_BASE_URL":"https://steel-crown-printful-preview.onrender.com"}):
-            j=renderer.start("L","Mineweaser")
-            self.assertTrue(j["personalized"])
-            self.assertEqual(calls[-1][2]["product_template_id"],112524645)
-            self.assertEqual(j["images"],[])
-            self.now+=12
-            j=renderer.status(j["id"])
-            self.assertEqual(j["status"],"pending")
-            self.assertEqual(j["images"],[])
-            self.assertEqual(j["artwork_source"],"template_preview")
-            payload=calls[-1][2]
-            self.assertNotIn("product_template_id",payload)
-            self.assertEqual(payload["product_options"],{"stitch_color":"black"})
-            files={f["placement"]:f for f in payload["files"]}
-            self.assertEqual(set(files),PANEL_PLACEMENTS)
-            self.assertTrue(files["back"]["image_url"].endswith("/back.png"))
-            self.assertEqual(renderer.artwork(j["id"],"back"),b"personalized back")
-            for p in PANEL_PLACEMENTS-{"back"}:
-                self.assertEqual(files[p]["image_url"],refs[p])
-            self.now+=12
-            j=renderer.status(j["id"])
-            self.assertEqual(j["status"],"completed")
-            self.assertEqual(j["images"][0]["url"],"https://files.cdn.printful.com/named.jpg")
-            self.assertIsNone(renderer.artwork(j["id"],"back"))
+        for typed,name in (("Mineweaser","MINEWEASER"),("","")):
+            calls=[]
+            def fake(method,path,body=None):
+                calls.append((method,path,body))
+                if method=="POST":
+                    return {"task_key":"ours" if "files" in body else "seed"}
+                if "task_key=seed" in path:
+                    return {"status":"completed","mockups":[{"mockup_url":"https://files.cdn.printful.com/template.jpg"}],
+                            "printfiles":[{"variant_ids":[10880],"placement":p,"url":url} for p,url in refs.items()]}
+                if "task_key=ours" in path:
+                    return {"status":"completed","mockups":[{"mockup_url":"https://files.cdn.printful.com/ours.jpg","extra":[{"url":"https://files.cdn.printful.com/2.jpg","title":"Model back"}]}]}
+                return FakePrintful()(method,path,body)
+            renderer=Renderer(fake,lambda:self.now)
+            backs=[]
+            renderer.original_back_candidate=lambda job:backs.append(job["design"][1]) or b"our back"
+            with patch.dict(os.environ,{"PERSONALIZATION_TEST_SIZES":"L","PUBLIC_BASE_URL":"https://steel-crown-printful-preview.onrender.com"}):
+                j=renderer.start("L",typed)
+                self.assertEqual(j["personalized"],bool(name))
+                self.assertNotIn("task_key",j)
+                self.assertEqual(calls[-1][2]["product_template_id"],112524645)
+                self.assertEqual(renderer.start("L",typed)["id"],j["id"])
+                self.assertEqual(renderer.status(j["id"])["status"],"pending")
+                self.now+=12
+                j=renderer.status(j["id"])
+                self.assertEqual((j["status"],j["images"]),("pending",[]))
+                self.assertEqual(backs,[name])
+                payload=calls[-1][2]
+                self.assertNotIn("product_template_id",payload)
+                self.assertEqual(payload["width"],2000)
+                self.assertEqual(payload["option_groups"],["Flat","Men's 2"])
+                self.assertEqual(payload["product_options"],{"stitch_color":"black"})
+                files={f["placement"]:f for f in payload["files"]}
+                self.assertEqual(set(files),PANEL_PLACEMENTS)
+                self.assertTrue(files["back"]["image_url"].endswith("/back.png"))
+                self.assertEqual(renderer.artwork(j["id"],"back"),b"our back")
+                for p in PANEL_PLACEMENTS-{"back"}:
+                    self.assertEqual(files[p]["image_url"],refs[p])
+                self.now+=12
+                j=renderer.status(j["id"])
+                self.assertEqual(j["status"],"completed")
+                self.assertEqual([i["url"][-8:] for i in j["images"]],["ours.jpg","om/2.jpg"])
+                self.assertEqual(j["images"][1]["label"],"Model back")
+                self.assertIsNone(renderer.artwork(j["id"],"back"))
+                self.assertEqual(renderer.preview_design(j["id"]),("L",name))
+                # Without our artwork there is no preview at all.
+                renderer.original_back_candidate=lambda job:None
+                self.now+=60
+                with self.assertRaises(ApiError) as ctx: renderer.start("L","SMITH")
+                self.assertEqual(ctx.exception.code,503)
     def test_original_source_candidate_is_verified_and_cached(self):
         raw=b"original file"; url="https://printful-upload.s3-accelerate.amazonaws.com/art.png"
         info={"id":123,"url":url,"width":3000,"height":3000,"mime_type":"image/png","status":"ok","is_temporary":False}
@@ -160,21 +157,6 @@ class RendererTest(unittest.TestCase):
             os.environ.pop("PRINTFUL_ESTIMATE_TOKEN")
             printful("POST","/orders/estimate-costs",{})
             self.assertEqual(network.call_args[0][0].get_header("Authorization"),"Bearer fictional_preview_token")
-    def test_name_compositor_only_changes_blank_upper_back(self):
-        im=Image.new("RGBA",(1722,2000),(0,0,0,255))
-        ImageDraw.Draw(im).rectangle((446,614,1274,1472),fill=(182,182,182,255))
-        buf=io.BytesIO();im.save(buf,"PNG")
-        edited=Image.open(io.BytesIO(personalize_back(buf.getvalue(),"PELÓN"))).convert("RGBA")
-        diff=ImageChops.difference(im.convert("RGB"),edited.convert("RGB")).getbbox()
-        self.assertIsNotNone(diff)
-        self.assertLess(diff[3],614)
-        self.assertEqual(im.crop((0,614,1722,2000)).tobytes(),edited.crop((0,614,1722,2000)).tobytes())
-        with self.assertRaises(ApiError):
-            personalize_back(io.BytesIO(b"not an image").getvalue(),"TEST")
-        ImageDraw.Draw(im).rectangle((600,440,900,495),fill=(182,182,182,255))
-        buf=io.BytesIO();im.save(buf,"PNG")
-        with self.assertRaises(ApiError):
-            personalize_back(buf.getvalue(),"TEST")
     def test_expired_job(self):
         j=self.renderer.start("L","")
         self.now+=1801

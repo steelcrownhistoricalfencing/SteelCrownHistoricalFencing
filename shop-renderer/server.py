@@ -15,7 +15,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 from checkout import Checkout, CheckoutError
 from shipping import ShippingQuotes
 from shipping_checkout import update_quote
@@ -194,57 +194,6 @@ def download_panel(url):
     except (URLError, TimeoutError, OSError):
         raise ApiError(502, "Could not retrieve the saved jacket artwork. Try again.") from None
 
-def personalize_back(data, name, font_path=FONT):
-    """Only modify the real 2000px Printful back panel; never a product photo."""
-    try:
-        with Image.open(io.BytesIO(data)) as source:
-            if not 1000 <= source.height <= 2200 or not 0.84 <= source.width/source.height <= 0.88:
-                raise ApiError(409, "Back panel dimensions have changed.")
-            im = source.convert("RGBA")
-        mask = im.convert("L").point(lambda x: 255 if x > 70 else 0)
-        bbox = mask.getbbox()
-        if not bbox:
-            raise ApiError(409, "Back logo is missing.")
-        x0,y0,x1,y1 = bbox
-        w,h = im.size
-        # Matched against the untouched, authenticated template's real panel.
-        target = (0.259,0.307,0.740,0.736)
-        actual = (x0/w,y0/h,x1/w,y1/h)
-        if any(abs(a-b)>0.018 for a,b in zip(actual,target)):
-            raise ApiError(409, "The back panel has changed. Name placement needs review.")
-        logo_width = x1-x0
-        box_width = round(logo_width*1.12)
-        box_height = round(logo_width*0.096)
-        center_x = (x0+x1)/2
-        bottom = y0-round(logo_width*0.08)
-        top = bottom-box_height
-        left = round(center_x-box_width/2)
-        right = round(center_x+box_width/2)
-        if min(top,left)<0 or right>w or bottom>=h or mask.crop((left,top,right,bottom)).getbbox():
-            raise ApiError(409, "The name area is not clear on this template.")
-        draw = ImageDraw.Draw(im)
-        font = None
-        for px in range(box_height*2, 11, -1):
-            candidate = ImageFont.truetype(str(font_path),px)
-            bounds = draw.textbbox((0,0),name,font=candidate)
-            if bounds[2]-bounds[0] <= box_width and bounds[3]-bounds[1] <= box_height:
-                font = candidate
-                break
-        if not font:
-            raise ApiError(400, "This name does not fit the print area.")
-        missing = bytes(font.getmask("\uffff"))
-        if any(not c.isspace() and bytes(font.getmask(c)) == missing for c in name):
-            raise ApiError(400, "One of these characters is not supported in the lettering font.")
-        draw.text((center_x-(bounds[2]+bounds[0])/2,top+(box_height-bounds[3]-bounds[1])/2),
-                  name,font=font,fill=(182,182,182,255))
-        buf=io.BytesIO()
-        im.save(buf,"PNG",optimize=True)
-        if buf.tell()>PANEL_LIMIT:
-            raise ApiError(413, "Personalized artwork is too large.")
-        return buf.getvalue()
-    except (OSError, ValueError, Image.DecompressionBombError):
-        raise ApiError(409, "The original print artwork could not be safely personalized.") from None
-
 def mockup_images(result, variant):
     images, seen = [], set()
     for m in result.get("mockups") or []:
@@ -260,10 +209,12 @@ def mockup_images(result, variant):
                 seen.add(url)
     return images[:12]
 
+PREVIEW_GROUPS = ("Flat","Ghost","Men's 2","Women's")
+
 class Renderer:
-    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, composer=personalize_back, candidate_composer=build_back_candidate, artwork_store=None):
+    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, candidate_composer=build_back_candidate, artwork_store=None):
         self.remote, self.clock = remote, clock
-        self.downloader, self.composer = downloader, composer
+        self.downloader = downloader
         self.candidate_composer = candidate_composer
         self.artwork_store = artwork_store or ArtworkStore()
         self.source_lock = threading.Lock()
@@ -402,7 +353,7 @@ class Renderer:
             return candidate
         except (ApiError, CheckoutError, KeyError, StopIteration, TypeError, ValueError, OSError):
             # No exception text, signed URLs, names or image bytes in logs.
-            LOG.info("Original artwork candidate unavailable; using template preview artwork")
+            LOG.info("Original artwork candidate unavailable; preview refused")
             return None
         finally:
             self.source_lock.release()
@@ -427,16 +378,15 @@ class Renderer:
             if size not in variants:
                 raise ApiError(409,"This size is not available on the Printful template.")
             variant=variants[size]
-            if name:
-                if t.get("updated_at")!=TEMPLATE_REVISION:
-                    raise ApiError(409,"The saved jacket design has changed and needs a new name-placement review.")
-                self.expected(variant,prints)
+            if t.get("updated_at")!=TEMPLATE_REVISION:
+                raise ApiError(409,"The saved jacket design has changed and needs a new review.")
+            self.expected(variant,prints)
             key=secrets.token_urlsafe(24)
             seed=self.seeds.get((size,t.get("updated_at")))
             # Complete already queued work before accepting additional calls.
             if self.clock()<self.cooldown or len(self.starts)>=2:
                 raise ApiError(429,"The preview generator is busy. Please try again in a minute.")
-            stage="named_ready" if name and seed else "template_ready"
+            stage="named_ready" if seed else "template_ready"
             job={"id":key,"design":design,"variant":variant,"created":self.clock(),
                  "last_poll":self.clock(),"status":"pending","stage":stage,"art":{},"images":[],
                  "prints":prints,"revision":t.get("updated_at"),"seed":seed}
@@ -453,7 +403,7 @@ class Renderer:
         try:
             prints=job["prints"]
             payload={"variant_ids":[job["variant"]],"format":"jpg","width":2000}
-            groups=[g for g in ("Flat","Ghost","Men's") if g in prints.get("option_groups",[])]
+            groups=[g for g in PREVIEW_GROUPS if g in prints.get("option_groups",[])]
             options=[o for o in ("Front","Back") if o in prints.get("options",[])]
             if groups:payload["option_groups"]=groups
             if options:payload["options"]=options
@@ -466,13 +416,12 @@ class Renderer:
                 if base!="https://steel-crown-printful-preview.onrender.com":
                     raise ApiError(503,"Print artwork hosting is not configured yet.")
                 back=self.original_back_candidate(job)
-                artwork_source="original_source_candidate"
                 if back is None:
-                    back=self.composer(self.downloader(refs["back"]),job["design"][1])
-                    artwork_source="template_preview"
+                    # The template's own back has an older logo size. Never show it.
+                    raise ApiError(503,"The jacket artwork is not available. Please try again.")
                 with self.lock:
                     job["art"]={"back":back}
-                    job["artwork_source"]=artwork_source
+                    job["artwork_source"]="original_source_candidate"
                 payload["files"]=[]
                 for placement,url in refs.items():
                     if placement not in expected or placement=="label_inside":
@@ -515,7 +464,7 @@ class Renderer:
                 "personalized":bool(job["design"][1]),"images":job["images"],
                 "artwork_source":job.get("artwork_source"),
                 "poll_after_seconds":POLL_INTERVAL,
-                "phase":"preparing_artwork" if job["stage"] in ("template_ready","template_pending","named_ready","submitting") and job["design"][1] else "rendering"}
+                "phase":"preparing_artwork" if job["stage"] in ("template_ready","template_pending","named_ready","submitting") else "rendering"}
 
     def status(self,key):
         with self.lock:
@@ -549,26 +498,21 @@ class Renderer:
                 return self.public(job)
             remote_status=result.get("status")
             if remote_status=="completed":
-                if stage=="template_pending" and job["revision"]==TEMPLATE_REVISION:
+                # The template only supplies the panels around the back. Its own
+                # pictures show the older, larger logo and are never returned.
+                if stage=="template_pending":
                     try:
                         refs=panel_refs(result,job["variant"])
                         seed={"refs":refs,"at":self.clock()}
                         self.seeds[(job["design"][0],job["revision"])]=seed
-                        if job["design"][1]:
-                            job["seed"]=seed
-                            job["stage"]="named_ready"
-                            advance=True
+                        job["seed"]=seed
+                        job["stage"]="named_ready"
+                        advance=True
                     except ApiError:
-                        if job["design"][1]:
-                            job["status"]="failed"
-                            job["stage"]="failed"
-                            raise
-                if not advance:
-                    # Never present the unnamed seed as a personalized result.
-                    if stage=="template_pending" and job["design"][1]:
                         job["status"]="failed"
                         job["stage"]="failed"
-                        raise ApiError(409,"The saved template changed before rendering.")
+                        raise
+                else:
                     job["images"]=mockup_images(result,job["variant"])
                     job["status"]="completed" if job["images"] else "failed"
                     job["stage"]=job["status"]
