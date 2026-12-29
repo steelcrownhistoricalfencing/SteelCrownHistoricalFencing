@@ -26,6 +26,7 @@ from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CAN
 from production_runtime import ProductionRuntime
 from live_pilot import LivePilot, PATH as LIVE_PILOT_PATH
 from named_jacket import ROUTE as PRINT_ROUTE
+from jacket_draft import JacketDraft, PATH as JACKET_DRAFT_PATH
 from public_hats import PublicHats, CHECKOUT_PATH, STATUS_PATH, CONFIG_PATH, JACKET_PATH, JACKET_STATUS
 
 LOG = logging.getLogger("gunicorn.error")
@@ -611,6 +612,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
     owner = owner or OwnerReview(checkout, renderer)
     production = production or ProductionRuntime()
     pilot = LivePilot(owner, production, shipping)
+    jacket_draft = JacketDraft(owner, production)
     public_hats = PublicHats(production, shipping, previews=getattr(renderer,"preview_design",None))
     checkout.automatic_review = owner.auto_process
     def application(environ, start_response):
@@ -621,6 +623,8 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
             return public_hats.handle(environ,start_response)
         if path == LIVE_PILOT_PATH:
             return pilot.handle(environ, start_response)
+        if path == JACKET_DRAFT_PATH:
+            return jacket_draft.handle(environ, start_response)
         if path in {OWNER_PATH, ARTWORK_PATH, FRONT_ARTWORK_PATH, LIVE_READINESS_PATH}:
             return owner.handle(environ, start_response)
         headers = [("Cache-Control", "no-store"), ("X-Content-Type-Options","nosniff"),

@@ -512,5 +512,7 @@ directory (upload them at `/owner/artwork` and `/owner/jacket-front`).
 - The worker creates a draft, waits while Printful downloads the files, and
   confirms only if the MD5 Printful reports for each panel matches our file.
   Anything else becomes `review_required`.
+- `/owner/jacket-draft` creates an unconfirmed Printful draft for a size and
+  name and compares Printful's files with ours. It cannot confirm an order.
 - If the artwork or layout changes, change `VERSION` in `named_jacket.py`,
   because Printful caches files by URL.

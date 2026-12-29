@@ -6,12 +6,14 @@ from pathlib import Path
 import re
 import tempfile
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.parse import urlencode
 
 from PIL import Image
 
 import named_jacket
 from checkout import CheckoutError
+from jacket_draft import JacketDraft
 from named_jacket import FLAG, ORIGIN, PrintArt, named_item_matches, named_items, size_of
 from production_checkout import ProductionCheckout
 from production_orders import ProductionWorker, VerifiedPlan
@@ -206,6 +208,49 @@ class NamedWorkerTests(TestCase):
         with self.assertRaises(ProductionHold):
             self.named_worker().process(SID)
         self.assertEqual(self.remote.creates, 0)
+
+
+class DraftPageTests(TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
+        self.art = Art(temp.name, b"k" * 32)
+        self.sent = []
+        def lookup(ref):
+            if not self.sent or self.sent[-1]["external_id"] != ref:
+                return None
+            expected, = self.sent[-1]["items"]
+            item = printful_item(expected, self.art)
+            for f, e in zip(item["files"], expected["files"]):
+                f["url"] = e["url"]
+            return {"id": 900, "status": "draft", "items": [item]}
+        self.provider = Mock(jacket_product=catalog, create=self.sent.append, lookup=lookup)
+        self.owner = Mock(authenticate=Mock(return_value="chris"), csrf=Mock(return_value="token"))
+        runtime = Mock(start=Mock(return_value=True))
+        runtime.queue.worker.art, runtime.queue.worker.provider = self.art, self.provider
+        self.page = JacketDraft(self.owner, runtime)
+
+    def request(self, method="GET", query="", origin=ORIGIN, **fields):
+        body = urlencode(fields).encode(); seen = {}
+        html = b"".join(self.page.handle({"REQUEST_METHOD": method, "QUERY_STRING": query, "HTTP_ORIGIN": origin,
+            "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body)}, lambda s, h: seen.update(status=s[:3], **dict(h)))).decode()
+        return seen, html
+
+    def test_draft_is_created_compared_and_never_confirmed(self):
+        seen, _ = self.request("POST", csrf="token", size="L", name="Mineweaser")
+        self.assertEqual(seen["status"], "303")
+        self.assertEqual(self.sent[0]["items"][0]["variant_id"], VARIANTS["L"][0])
+        seen, html = self.request(query=seen["Location"].partition("?")[2])
+        self.assertIn("All files match.", html)
+        self.provider.confirm.assert_not_called()
+
+    def test_refuses_strangers_forgeries_and_blanks(self):
+        good = dict(csrf="token", size="L", name="Mineweaser")
+        for code, origin, change in (("403", "https://evil.example", {}), ("403", ORIGIN, {"csrf": "bad"}),
+                                     ("400", ORIGIN, {"name": " "}), ("400", ORIGIN, {"size": "9XL"})):
+            self.assertEqual(self.request("POST", origin=origin, **{**good, **change})[0]["status"], code)
+        self.owner.authenticate.side_effect = CheckoutError(401, "Sign in.")
+        self.assertEqual(self.request("POST", **good)[0]["status"], "401")
+        self.assertEqual(self.sent, [])
 
 
 class NamedProducerTests(TestCase):
