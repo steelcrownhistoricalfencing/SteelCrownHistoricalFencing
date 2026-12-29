@@ -151,21 +151,47 @@ class PublicHats:
     def status_token(secret,nonce):
         return nonce+"."+signature(secret,"public-status:"+nonce)
 
-    def _status_page(self,queue,token,jacket=False):
+    def _status_page(self,queue,token,jacket=False,*,resume=False,nonce=None):
         m=STATUS_RE.fullmatch(token)
         if not m or not hmac.compare_digest(token,self.status_token(queue.reader.secret,m[1])):
             raise CheckoutError(404,"Order reference not found.")
         state,sid=PublicSlots(queue.ledger).status(m[1])
         if state is None:
             raise CheckoutError(404,"Order reference not found.")
+        result=None
+        status_path=(JACKET_STATUS if jacket else STATUS_PATH)+"?token="+token
+        if state=="awaiting_payment" and sid:
+            try:
+                stripe_state,result=queue.reconcile_public_status(sid,jacket=jacket)
+                if stripe_state=="paid":
+                    state,_=PublicSlots(queue.ledger).status(m[1])
+                else:
+                    state=stripe_state
+            except Exception:
+                state="status_unavailable"
+        can_resume=(state=="open_unpaid" and result is not None and
+                    (self.jacket_ready() if jacket else self.ready()))
+        if resume and can_resume:
+            return payment_page(result,self.runtime.env["STRIPE_LIVE_PUBLISHABLE_KEY"],nonce,
+                                public=True,return_path=status_path),True
         labels={"reserved":"Checkout was not completed. Contact us before starting another order.",
-                "awaiting_payment":"Waiting for payment verification. Your order is not confirmed yet.",
+                "awaiting_payment":"Payment status is unavailable. Please check again.",
+                "open_unpaid":"Stripe has not received a completed payment for this checkout.",
+                "expired":"This checkout expired without a completed payment.",
+                "payment_pending":"Stripe is still processing your payment. Do not pay again.",
+                "status_unavailable":"We could not verify payment with Stripe. Do not pay again yet.",
                 "queued":"Payment notification received. We are verifying your order.",
                 "processing":"Your order is being verified for production.",
                 "submitted_verified":"Your order has been submitted to Printful for fulfillment.",
                 "review_required":"Your order needs review. Please contact us.",
                 "reconcile_required":"Your order needs review. Please contact us."}
         extra=""
+        if can_resume:
+            extra+=f'<p><a class="primary" href="{esc(status_path)}&amp;resume=1">Resume secure payment</a></p><p>This reopens the same checkout, not a second order.</p>'
+        elif state=="expired":
+            extra+="<p>No completed payment is recorded for this checkout. You can return to the shop to start a new order.</p>"
+        elif state in {"status_unavailable","payment_pending","awaiting_payment","queued","processing"}:
+            extra+=f'<p><a href="{esc(status_path)}">Refresh status</a></p>'
         if state=="submitted_verified" and sid:
             try:
                 ref="sc-"+digest("live:"+sid)[:24]
@@ -183,7 +209,7 @@ class PublicHats:
         if not jacket and state in {"submitted_verified","queued","processing","review_required","reconcile_required"}:
             extra+=f'<p><a href="{SHOP}?clear_live_cart=1">Return to shop and clear your cart</a></p>'
         return shell("Order status",f'<article><h2>{esc(labels.get(state,"Your order needs review."))}</h2>{extra}'
-                     f'<p>Bookmark this page to check fulfillment and tracking. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> for help.</p></article>')
+                     f'<p>Bookmark this page to check fulfillment and tracking. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> for help.</p></article>'),False
 
     def handle(self,environ,start_response):
         nonce=secrets.token_urlsafe(24);payment=False;form_page=False
@@ -206,8 +232,14 @@ class PublicHats:
             queue=self.runtime.queue
             # Existing customer status remains accessible if new checkout is paused.
             if path in {STATUS_PATH,JACKET_STATUS} and method=="GET" and queue is not None:
-                query=parse_qs(environ.get("QUERY_STRING","")[:512],max_num_fields=2)
-                return respond(200,self._status_page(queue,query.get("token",[""])[0],path==JACKET_STATUS))
+                # Stripe may append redirect parameters; they are never used
+                # to establish payment, a session ID, or a customer identity.
+                query=parse_qs(environ.get("QUERY_STRING","")[:4096],max_num_fields=12)
+                if len(query.get("token",[]))!=1:
+                    raise CheckoutError(404,"Order reference not found.")
+                body,payment=self._status_page(queue,query["token"][0],path==JACKET_STATUS,
+                                               resume=query.get("resume")==["1"],nonce=nonce)
+                return respond(200,body)
             jacket=path==JACKET_PATH
             if path not in {CHECKOUT_PATH,JACKET_PATH} or not (self.jacket_ready() if jacket else self.ready()) or queue is None:
                 raise CheckoutError(503,"Real merchandise orders are not available at the moment.")
@@ -265,3 +297,4 @@ class PublicHats:
             return respond(e.code,shell("Steel Crown checkout",f'<article><p>{esc(e.message)}</p></article>'))
         except Exception:
             return respond(503,shell("Steel Crown checkout",'<article><p>Checkout could not be prepared. No payment has been taken by this form. Please return to the shop.</p></article>'))
+
