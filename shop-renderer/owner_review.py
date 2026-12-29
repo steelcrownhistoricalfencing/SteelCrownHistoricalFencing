@@ -474,11 +474,11 @@ class OwnerReview:
 
     def live_readiness_page(self, user):
         """Read-only configuration summary; never present configuration as approval."""
-        from production_runtime import approved_manifest
-        from production_preflight import ProductionHold
+        from live_catalog import PRODUCTS, approved_hats
         env = self.env
         flags = ("SHOP_LIVE_CHECKOUT", "SHOP_LIVE_WEBHOOK",
-                 "SHOP_LIVE_PAYMENT_VERIFICATION", "SHOP_LIVE_FULFILLMENT")
+                 "SHOP_LIVE_PAYMENT_VERIFICATION", "SHOP_LIVE_FULFILLMENT",
+                 *(switch for p in PRODUCTS for switch in (p.switch, p.names_switch) if switch))
         stripe_keys = (
             ("Restricted Stripe secret", "STRIPE_LIVE_SECRET_KEY", r"rk_live_[A-Za-z0-9_]{16,}"),
             ("Stripe publishable key", "STRIPE_LIVE_PUBLISHABLE_KEY", r"pk_live_[A-Za-z0-9_]{16,}"),
@@ -496,11 +496,7 @@ class OwnerReview:
         isolated = len(token) >= 20 and token not in {env.get("PRINTFUL_TOKEN"), env.get("PRINTFUL_ESTIMATE_TOKEN")}
         printful_rows = row("Separate production token", isolated) + row(
             "Production store", re.fullmatch(r"[1-9][0-9]{0,14}", env.get("PRINTFUL_PRODUCTION_STORE_ID", "")) is not None)
-        try:
-            colors = approved_manifest(env)
-            manifest = ", ".join(sorted(colors))
-        except ProductionHold:
-            manifest = "None configured"
+        manifest = ", ".join(sorted(approved_hats(env))) or "None configured"
         disk = env.get("SHOP_LIVE_LEDGER_DIR", "")
         disk_ok = bool(disk and os.path.isdir(disk)
                        and os.path.ismount(os.path.dirname(os.path.realpath(disk))))
@@ -509,15 +505,15 @@ class OwnerReview:
         return document("Live store readiness",
             f'<header class="top"><div><p class="brand">STEEL CROWN</p><h1>Live store readiness</h1></div><p>Signed in as {esc(user.capitalize())}</p></header>'
             '<p class="banner"><strong>Read-only configuration check.</strong> This page cannot enable checkout, authorize payments or submit Printful orders. Configured values have not been verified by this page.</p>'
-            f'<article><h2>Stripe configuration</h2><ul>{stripe_rows}</ul><p>Verify the live account, active sales tax registration, product price and restricted key permissions before the pilot.</p></article>'
+            f'<article><h2>Stripe configuration</h2><ul>{stripe_rows}</ul><p>Verify the live account, active sales tax registration, product price and restricted key permissions before opening orders.</p></article>'
             f'<article><h2>Printful and storage</h2><ul>{printful_rows}{row("Mounted production ledger directory", disk_ok)}</ul>'
             f'<p>Physical sample manifest: <strong>{esc(manifest)}</strong>. Only a physically inspected, matching sample may be approved.</p></article>'
-            f'<article><h2>Live release switches</h2><ul>{flag_rows}</ul><p>The public shop remains sandbox-only. No switch can be changed here.</p></article>'
+            f'<article><h2>Live release switches</h2><ul>{flag_rows}</ul><p>A product is sold only when its own switch and all the others are on. No switch can be changed here.</p></article>'
             '<article><h2>Before opening orders</h2><ol><li>Verify restricted production credentials and an active webhook.</li>'
-            '<li>Inspect the hat samples and approve their exact designs.</li><li>Complete the private live checkout pilot and verify tax, actual shipping, payment, cost and fulfillment.</li>'
+            '<li>Inspect the hat samples and approve their exact designs.</li><li>Place one real order and verify tax, actual shipping, payment, cost and fulfillment.</li>'
             '<li>Verify customer notifications, policies and exception monitoring before public release.</li></ol>'
-            '<p>Personalized jackets remain blocked until production artwork and a physical sample are approved.</p></article>'
-            f'<nav><a href="{PATH}">Return to orders</a> <a href="/owner/live-pilot">Live hat pilot</a></nav>')
+            '</article>'
+            f'<nav><a href="{PATH}">Return to orders</a></nav>')
 
     def artwork_page(self, user):
         verified = self.renderer.artwork_store.read() is not None

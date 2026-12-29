@@ -1,40 +1,22 @@
-"""Gated production webhook runtime; the public checkout remains sandbox-only."""
-import json
+"""Gated production webhook, order queue and email runtime."""
 import logging
 import os
-import re
 import threading
 import time
 
-from production_orders import ApprovedHat, PrintfulProduction, ProductionWorker, approved_items
-from production_payment import ProductionStripeReader, hat_quote
+from live_catalog import LiveCatalog
+from production_orders import PrintfulProduction, ProductionWorker
+from production_payment import ProductionStripeReader
 from production_preflight import ProductionHold
 from production_queue import ProductionQueue
 from named_jacket import PrintArt
 from order_mail import OrderMail
 
-def approved_manifest(env):
-    try:
-        raw = json.loads(env.get("SHOP_LIVE_APPROVED_HATS", "{}"))
-        if not isinstance(raw, dict) or not raw or set(raw)-{"Black", "Dark Grey"}:
-            raise ValueError()
-        result = {}
-        for color, item in raw.items():
-            if (not isinstance(item,dict) or set(item) != {"sync_id","catalog_id","design_hash"}
-                    or any(type(item[k]) is not int or item[k] <= 0 for k in ("sync_id","catalog_id"))
-                    or not isinstance(item["design_hash"],str)
-                    or re.fullmatch(r"[a-f0-9]{64}",item["design_hash"]) is None):
-                raise ValueError()
-            result[color] = ApprovedHat(**item)
-        return result
-    except (TypeError, ValueError, KeyError):
-        raise ProductionHold("Approved physical sample manifest required.") from None
-
 class ProductionRuntime:
     def __init__(self, env=None):
         self.env = os.environ if env is None else env
         self.queue = None
-        self.art = None
+        self.catalog = LiveCatalog(self.env)
         self.mail = None
         self._start_lock = threading.Lock()
         self._thread = None
@@ -51,23 +33,23 @@ class ProductionRuntime:
             if self.queue is not None and self._thread is not None and self._thread.is_alive():
                 return True
             try:
-                reader = ProductionStripeReader(self.env)
+                catalog = LiveCatalog(self.env)
+                reader = ProductionStripeReader(self.env, catalog=catalog)
                 provider = PrintfulProduction(self.env)
-                approved = approved_manifest(self.env)
-                # Validate the exact live Stripe account, price and active tax
-                # registration before accepting real fulfillment events.
+                # Validate the live Stripe account, tax registration and
+                # Printful access before accepting real orders. Each product is
+                # checked again at checkout and before fulfillment.
                 reader.verified_catalog()
                 provider.verify_order_access()
-                approved_items(hat_quote([{"product":"dad-hat","quantity":1,"color":color}
-                                         for color in approved]),provider.product(),approved)
                 directory = self.env.get("SHOP_ARTWORK_DIR", "")
-                if self.env.get("SHOP_LIVE_PUBLIC_JACKETS") == "enabled" and directory:
-                    self.art = PrintArt(directory, reader.secret)
+                if directory:
+                    catalog.art = PrintArt(directory, reader.secret)
                 worker = ProductionWorker.open_mounted(provider,
-                    self.env.get("SHOP_LIVE_LEDGER_DIR",""), approved, reader.secret,
-                    reader.verified_plan, registration_verified=True, art=self.art)
+                    self.env.get("SHOP_LIVE_LEDGER_DIR",""), catalog, reader.secret,
+                    reader.verified_plan, registration_verified=True)
+                self.catalog = catalog
                 self.queue = ProductionQueue(worker.ledger, reader, worker)
-                self.mail = OrderMail(self.env, worker.ledger, reader, provider)
+                self.mail = OrderMail(self.env, worker.ledger, reader, provider, catalog)
                 self._thread = threading.Thread(target=self._loop,name="live-order-queue",daemon=True)
                 self._thread.start()
                 return True

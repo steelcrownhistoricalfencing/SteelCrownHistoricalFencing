@@ -23,11 +23,10 @@ from artwork_store import ArtworkStore
 from jacket_proof_store import ProofStore
 from production_art import build_back_candidate, SOURCE_SHA256, SOURCE_SIZE, CANVAS_SIZE, DPI
 from production_runtime import ProductionRuntime
-from live_pilot import LivePilot, PATH as LIVE_PILOT_PATH
 from named_jacket import ROUTE as PRINT_ROUTE
 from jacket_draft import JacketDraft, PATH as JACKET_DRAFT_PATH
 from storefront import ORIGIN as SHOP_ORIGIN, SHOP
-from public_hats import PublicHats, CHECKOUT_PATH, STATUS_PATH, CONFIG_PATH, JACKET_PATH, JACKET_STATUS
+from public_shop import CATALOG_PATH, CHECKOUT_PATH, STATUS_PATH, PublicShop
 
 LOG = logging.getLogger("gunicorn.error")
 LIVE_RUNTIME = ProductionRuntime()
@@ -505,12 +504,13 @@ class Renderer:
                 return job["design"]
             return None
 
-    def preview_photo(self,key):
-        """The back photo from a customer's finished preview, or None."""
+    def preview_photo(self,name):
+        """The back photo from a recent preview of this name, or None."""
         with self.lock:
-            images = self.jobs.get(key, {}).get("images") or []
-        backs = [i["url"] for i in images if "back" in i["label"].lower()]
-        return next((i["url"] for i in images if i["url"] in backs and "men" in i["label"].lower()), backs[0] if backs else None)
+            self.clean()
+            images = self.rendered.get(name, (0, []))[1]
+        backs = [i for i in images if "back" in i["label"].lower()]
+        return next((i["url"] for i in backs if "men" in i["label"].lower()), backs[0]["url"] if backs else None)
 
     def approved_preview(self,size,name,key):
         with self.lock:
@@ -524,11 +524,13 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
     shipping = shipping or ShippingQuotes(renderer)
     owner = owner or OwnerReview(checkout, renderer)
     production = production or ProductionRuntime()
-    renderer.panels = lambda: production.art.shared_urls() if getattr(production,"art",None) else None
-    pilot = LivePilot(owner, production, shipping)
+    renderer.panels = lambda: production.catalog.art.shared_urls() if production.catalog.art else None
     jacket_draft = JacketDraft(owner, production)
-    public_hats = PublicHats(production, shipping, previews=getattr(renderer,"preview_design",None),
-                             photos=getattr(renderer,"preview_photo",None))
+    shop = PublicShop(production, photos=getattr(renderer,"preview_photo",None))
+    def preview(job):
+        """Lets the customer order a name once its preview has been shown."""
+        design = renderer.preview_design(job["id"]) if job["status"] == "completed" and job["personalized"] else None
+        return {**job, "approval": shop.approve(design[1])} if design else job
     checkout.automatic_review = owner.auto_process
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
@@ -537,16 +539,14 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
         if method in {"GET", "HEAD"} and path in {"/", "/shop", "/shop/"}:
             start_response("302 Found",[("Location",SHOP),("Content-Length","0")])
             return [b""]
-        if path in {CHECKOUT_PATH, STATUS_PATH, JACKET_PATH, JACKET_STATUS}:
+        if path in {CHECKOUT_PATH, STATUS_PATH}:
             if method == "GET" and environ.get("HTTP_HOST","").endswith(".onrender.com"):
                 # One public address, so the browser accepts the form it submits.
                 query = environ.get("QUERY_STRING","")
                 start_response("302 Found",[("Location",SHOP_ORIGIN+path+("?"+query if query else "")),
                     ("Cache-Control","no-store"),("Referrer-Policy","no-referrer"),("Content-Length","0")])
                 return [b""]
-            return public_hats.handle(environ,start_response)
-        if path == LIVE_PILOT_PATH:
-            return pilot.handle(environ, start_response)
+            return shop.handle(environ,start_response)
         if path == JACKET_DRAFT_PATH:
             return jacket_draft.handle(environ, start_response)
         if path in {OWNER_PATH, ARTWORK_PATH, FRONT_ARTWORK_PATH, LIVE_READINESS_PATH}:
@@ -567,7 +567,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
         try:
             print_url = PRINT_ROUTE.fullmatch(path)
             if method in {"GET", "HEAD"} and print_url:
-                art = getattr(production, "art", None)
+                art = production.catalog.art
                 content = art.read(print_url[1],print_url[2]) if art is not None else None
                 if content is None:
                     return send(404,{"error":"Not found"})
@@ -593,8 +593,8 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
                 code, data = production.webhook(environ["wsgi.input"].read(length),
                                                 environ.get("HTTP_STRIPE_SIGNATURE",""))
                 return send(code,data)
-            if method == "GET" and path == CONFIG_PATH:
-                return send(200,{"available":public_hats.ready(),"jacket":public_hats.jacket_ready(),"named_jacket":public_hats.named_ready()})
+            if method == "GET" and path == CATALOG_PATH:
+                return send(200,shop.catalog())
             if method == "GET" and path == "/api/config":
                 return send(200,{"connected":renderer.available(),
                                  "personalized_sizes":personalized_sizes(),
@@ -638,10 +638,10 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
                 data = json.loads(environ["wsgi.input"].read(length))
                 if not isinstance(data,dict) or set(data) - {"size","name"}:
                     return send(400,{"error":"Invalid preview request"})
-                return send(202,renderer.start(data.get("size"),data.get("name","")))
+                return send(202,preview(renderer.start(data.get("size"),data.get("name",""))))
             match = re.fullmatch(r"/api/previews/([A-Za-z0-9_-]{32})",path)
             if method == "GET" and match:
-                return send(200,renderer.status(match[1]))
+                return send(200,preview(renderer.status(match[1])))
             match = re.fullmatch(r"/art/([A-Za-z0-9_-]{32})/([a-zA-Z0-9_-]+)\.png",path)
             if method == "GET" and match:
                 content = renderer.artwork(match[1], match[2])

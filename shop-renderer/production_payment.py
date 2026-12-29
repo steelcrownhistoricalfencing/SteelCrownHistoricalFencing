@@ -14,17 +14,14 @@ import time
 
 import stripe as stripe_sdk
 
-from checkout import CheckoutError, PRICES, cart_quote
+from checkout import CheckoutError
+from live_catalog import PRICE_ID, TAX_CODE, pack, unpack
 from production_orders import VerifiedPlan, LIVE_SESSION
 from production_preflight import ProductionHold
 from shipping import full_destination, METHOD
-from standard_jacket import PRICE_ID as JACKET_PRICE, TAX_CODE as JACKET_TAX, jacket_quote, is_jacket
 
-MARKER = "steel_crown_live_hat_v1"
-JACKET_MARKER = "steel_crown_live_jacket_v1"
-PRICE_ID = re.compile(r"price_[A-Za-z0-9]{10,200}")
+MARKER = "steel_crown_live_v2"
 ACCOUNT_ID = re.compile(r"acct_[A-Za-z0-9]{10,200}")
-TAX_CODE = re.compile(r"txcd_[0-9]{8}")
 SIG = re.compile(r"[a-f0-9]{64}")
 MAX_WEBHOOK = 256 * 1024
 
@@ -42,45 +39,63 @@ def require(condition, reason="Live payment needs review."):
         hold(reason)
 
 
-def hat_quote(lines):
+def order_quote(catalog, lines):
     try:
-        quote = cart_quote(lines)
+        return catalog.quote(lines)
     except CheckoutError:
         hold("Invalid live cart.")
-    require(all(line["product"] == "dad-hat" for line in quote["lines"]),
-            "Only approved standard hats are eligible.")
-    return quote
 
 
-def _signed_fields(secret, sid, price_id, lines, method, shipping_cents, address):
+def _signed_fields(secret, sid, catalog, lines, method, shipping_cents, address):
     """No address or other PII in Stripe metadata; bind it cryptographically."""
-    require(isinstance(secret, bytes) and len(secret) >= 32
-            and matches(LIVE_SESSION, sid) and matches(PRICE_ID, price_id)
-            and matches(METHOD, method) and type(shipping_cents) is int
-            and 0 < shipping_cents < 10**7)
-    jacket = is_jacket(lines)
-    require((price_id==JACKET_PRICE)==jacket, "Live product price does not match the order.")
-    quote = jacket_quote(lines) if jacket else hat_quote(lines)
-    canonical_lines = [{k:v for k,v in line.items() if k not in ("unit_amount","subtotal")} for line in quote["lines"]] if jacket else sorted([
-        {"product": "dad-hat", "color": line["color"], "quantity": line["quantity"]}
-        for line in quote["lines"]], key=lambda x: x["color"])
+    require(isinstance(secret, bytes) and len(secret) >= 32 and matches(LIVE_SESSION, sid)
+            and matches(METHOD, method) and type(shipping_cents) is int and 0 < shipping_cents < 10**7)
+    quote = order_quote(catalog, lines)
+    prices = {key: price for key, (price, _) in catalog.prices(catalog.quantities(quote)).items()}
     try:
         dest = {key: value.casefold() for key, value in full_destination(address).items()}
     except CheckoutError:
         hold("Invalid live shipping destination.")
-    fields = {"sc_live_mode": JACKET_MARKER if jacket else MARKER, "sc_live_price": price_id,
-              "sc_live_lines": json.dumps(canonical_lines, separators=(",", ":")),
+    fields = {"sc_live_mode": MARKER, "sc_live_lines": pack(quote["lines"]),
               "sc_live_shipping": method, "sc_live_shipping_cents": str(shipping_cents)}
-    payload = json.dumps([sid, fields, dest], sort_keys=True, separators=(",", ":"),
+    payload = json.dumps([sid, fields, prices, dest], sort_keys=True, separators=(",", ":"),
                          ensure_ascii=False).encode()
-    fields["sc_live_signature"] = hmac.new(secret, b"stripe-live-plan-v1:" + payload,
+    fields["sc_live_signature"] = hmac.new(secret, b"stripe-live-plan-v2:" + payload,
                                            hashlib.sha256).hexdigest()
     return fields
 
 
-def sign_checkout_plan(secret, sid, price_id, lines, shipping_method, shipping_cents, address):
+def sign_checkout_plan(secret, sid, catalog, lines, shipping_method, shipping_cents, address):
     """For a server-owned, freshly cost-verified quote only; never sign raw client values."""
-    return _signed_fields(secret, sid, price_id, lines, shipping_method, shipping_cents, address)
+    return _signed_fields(secret, sid, catalog, lines, shipping_method, shipping_cents, address)
+
+
+def carries(metadata, signed):
+    """Whether Stripe metadata holds exactly these signed fields. Names may be non-ASCII."""
+    return all(isinstance(metadata.get(key), str) and hmac.compare_digest(metadata[key].encode(), value.encode())
+               for key, value in signed.items())
+
+
+def signed_order(session, secret, catalog):
+    """(lines, quote, method, shipping, address) if the session carries our signature."""
+    meta = session["metadata"]
+    require(meta["sc_live_mode"] == MARKER)
+    lines, shipping = unpack(meta["sc_live_lines"]), int(meta["sc_live_shipping_cents"])
+    address = session["collected_information"]["shipping_details"]["address"]
+    signed = _signed_fields(secret, session["id"], catalog, lines, meta["sc_live_shipping"], shipping, address)
+    require(matches(SIG, meta["sc_live_signature"])
+            and carries(meta, signed), "Live shipping or order signature changed.")
+    return lines, order_quote(catalog, lines), meta["sc_live_shipping"], shipping, address
+
+
+def verify_price(price, product, price_id, tax_code):
+    require(price["id"] == price_id and price["livemode"] is True
+            and price["active"] is True and price["type"] == "one_time"
+            and price["currency"] == "usd" and price["unit_amount"] == product.price
+            and price["tax_behavior"] == "exclusive" and price.get("custom_unit_amount") is None)
+    item = price["product"]
+    require(item["object"] == "product" and item["livemode"] is True
+            and item["active"] is True and item["tax_code"] == tax_code)
 
 
 def verify_event(raw, signature, webhook_secret, account_id, *, clock=time.time):
@@ -108,7 +123,7 @@ def verify_event(raw, signature, webhook_secret, account_id, *, clock=time.time)
                 and matches(LIVE_SESSION, session["id"]))
         if session["payment_status"] != "paid":
             return None
-        if (session.get("metadata") or {}).get("sc_live_mode") not in {MARKER,JACKET_MARKER}:
+        if (session.get("metadata") or {}).get("sc_live_mode") != MARKER:
             # Ignore payment links, membership payments and other live flows.
             return None
         return session["id"]
@@ -116,51 +131,39 @@ def verify_event(raw, signature, webhook_secret, account_id, *, clock=time.time)
         hold("Invalid live webhook.")
 
 
-def verify_paid_plan(session, line_items, price, *, secret, expected_price, expected_tax_code, jacket=False):
+def verify_paid_plan(session, line_items, prices, *, secret, catalog):
     """Check a Stripe-retrieved signed order, current product/price, and exact line items.
 
-    The production contribution gate independently checks capture, refund and
-    dispute flags, actual fees, and Printful costs immediately before writes.
+    `prices` maps each product key to its Stripe price, freshly retrieved. The
+    production contribution gate independently checks capture, refund and dispute
+    flags, actual fees, and Printful costs immediately before writes.
     """
     try:
-        require(matches(PRICE_ID, expected_price) and matches(TAX_CODE, expected_tax_code)
-                and expected_tax_code != "txcd_00000000")
-        sid, meta = session["id"], session["metadata"]
+        sid = session["id"]
         require(matches(LIVE_SESSION, sid) and session["livemode"] is True
                 and session["mode"] == "payment" and session["status"] == "complete"
-                and session["payment_status"] == "paid" and session["currency"] == "usd"
-                and meta["sc_live_mode"] == (JACKET_MARKER if jacket else MARKER) and meta["sc_live_price"] == expected_price)
-        lines = json.loads(meta["sc_live_lines"])
-        quote = jacket_quote(lines) if jacket else hat_quote(lines)
-        unit=PRICES["team-jacket" if jacket else "dad-hat"]
-        shipping = int(meta["sc_live_shipping_cents"])
-        address = session["collected_information"]["shipping_details"]["address"]
-        signed = _signed_fields(secret, sid, expected_price, lines, meta["sc_live_shipping"], shipping, address)
-        require(matches(SIG, meta["sc_live_signature"])
-                and all(isinstance(meta.get(key), str) and hmac.compare_digest(meta[key], val)
-                        for key, val in signed.items()), "Live shipping or order signature changed.")
-        require(price["id"] == expected_price and price["livemode"] is True
-                and price["active"] is True and price["type"] == "one_time"
-                and price["currency"] == "usd" and price["unit_amount"] == unit
-                and price["tax_behavior"] == "exclusive" and price.get("custom_unit_amount") is None)
-        product = price["product"]
-        require(product["object"] == "product" and product["livemode"] is True
-                and product["active"] is True and product["tax_code"] == expected_tax_code)
-        require(line_items["has_more"] is False and isinstance(line_items["data"], list)
-                and 0 < len(line_items["data"]) <= len(quote["lines"]))
-        actual_count = 0
-        item_tax = 0
+                and session["payment_status"] == "paid" and session["currency"] == "usd")
+        lines, quote, method, shipping, address = signed_order(session, secret, catalog)
+        quantities = catalog.quantities(quote)
+        settings = catalog.prices(quantities)
+        require(set(prices) == set(quantities))
+        for key, (price_id, tax_code) in settings.items():
+            verify_price(prices[key], catalog.products[key], price_id, tax_code)
+        by_price = {price_id: key for key, (price_id, _) in settings.items()}
+        require(len(by_price) == len(settings) and line_items["has_more"] is False
+                and isinstance(line_items["data"], list))
+        paid, item_tax = {}, 0
         for line in line_items["data"]:
-            qty = line["quantity"]
-            require(type(qty) is int and qty > 0 and line["currency"] == "usd"
-                    and line["price"]["id"] == expected_price and line["price"]["livemode"] is True
-                    and line["amount_subtotal"] == qty * unit
+            key, qty = by_price.get(line["price"]["id"]), line["quantity"]
+            require(key is not None and type(qty) is int and qty > 0 and line["currency"] == "usd"
+                    and line["price"]["livemode"] is True
+                    and line["amount_subtotal"] == qty * catalog.products[key].price
                     and line["amount_discount"] == 0 and type(line["amount_tax"]) is int
                     and line["amount_tax"] >= 0 and line["amount_total"] ==
                     line["amount_subtotal"] + line["amount_tax"])
-            actual_count += qty
+            paid[key] = paid.get(key, 0) + qty
             item_tax += line["amount_tax"]
-        require(actual_count == quote["count"], "Live quantities changed.")
+        require(paid == quantities, "Live quantities changed.")
         details = session["total_details"]
         shipping_cost = session["shipping_cost"]
         require(session["automatic_tax"]["enabled"] is True and session["automatic_tax"]["status"] == "complete"
@@ -172,7 +175,7 @@ def verify_paid_plan(session, line_items, price, *, secret, expected_price, expe
                 and session["amount_total"] == quote["total"] + shipping + details["amount_tax"],
                 "Live tax and shipping amounts do not reconcile.")
         require(address["state"] != "NC" or item_tax > 0, "North Carolina merchandise sales tax is missing.")
-        return VerifiedPlan(session, lines, meta["sc_live_shipping"], shipping)
+        return VerifiedPlan(session, lines, method, shipping)
     except ProductionHold:
         raise
     except (KeyError, TypeError, AttributeError, ValueError, CheckoutError):
@@ -182,19 +185,17 @@ def verify_paid_plan(session, line_items, price, *, secret, expected_price, expe
 class ProductionStripeReader:
     """Live-only read adapter; no method creates a session or performs a write."""
 
-    def __init__(self, env=None, client=None):
-        self.env = os.environ if env is None else env
+    def __init__(self, env=None, client=None, *, catalog):
+        self.env, self.catalog = os.environ if env is None else env, catalog
         key = self.env.get("STRIPE_LIVE_SECRET_KEY", "")
         self.account = self.env.get("STRIPE_LIVE_ACCOUNT_ID", "")
-        self.hat_price = self.env.get("STRIPE_LIVE_HAT_PRICE_ID", "")
-        self.hat_tax = self.env.get("STRIPE_LIVE_HAT_TAX_CODE", "")
+        test_prices = {self.env.get(k) for k in ("STRIPE_TEST_HAT_PRICE_ID", "STRIPE_TEST_JACKET_PRICE_ID")}
         self.webhook = self.env.get("STRIPE_LIVE_WEBHOOK_SECRET", "")
         secret = self.env.get("SHOP_LIVE_PLAN_SECRET", "")
         require(self.env.get("SHOP_LIVE_PAYMENT_VERIFICATION") == "enabled"
                 and isinstance(key, str) and key.startswith("rk_live_") and len(key) >= 24
-                and matches(ACCOUNT_ID, self.account) and matches(PRICE_ID, self.hat_price)
-                and self.hat_price != self.env.get("STRIPE_TEST_HAT_PRICE_ID")
-                and matches(TAX_CODE, self.hat_tax) and self.hat_tax != "txcd_00000000"
+                and matches(ACCOUNT_ID, self.account)
+                and not test_prices & {p for p, _ in catalog.prices(catalog.products).values()}
                 and isinstance(self.webhook, str) and self.webhook.startswith("whsec_")
                 and len(self.webhook) >= 20 and self.webhook != self.env.get("STRIPE_TEST_WEBHOOK_SECRET")
                 and isinstance(secret, str) and SIG.fullmatch(secret) is not None
@@ -212,8 +213,8 @@ class ProductionStripeReader:
         self._enabled()
         return verify_event(raw, signature, self.webhook, self.account)
 
-    def verified_catalog(self, jacket=False):
-        """Verify the release account, registration and exact live catalog before checkout."""
+    def verified_catalog(self, keys=()):
+        """Verify the account, tax registration and these products. Returns their prices."""
         self._enabled()
         try:
             api = self.client.v1
@@ -228,22 +229,17 @@ class ProductionStripeReader:
                     and all(reg["livemode"] is True and reg["status"] == "active" for reg in regs["data"])
                     and any(reg["country"] == "US" and reg["country_options"]["us"]["state"] == "NC"
                             for reg in regs["data"]), "Active North Carolina tax registration not verified.")
-            price_id,tax,unit=(JACKET_PRICE,JACKET_TAX,PRICES["team-jacket"]) if jacket else (self.hat_price,self.hat_tax,PRICES["dad-hat"])
-            price = api.prices.retrieve(price_id, {"expand": ["product"]}).to_dict()
-            require(price["id"] == price_id and price["livemode"] is True
-                    and price["active"] is True and price["type"] == "one_time"
-                    and price["currency"] == "usd" and price["unit_amount"] == unit
-                    and price["tax_behavior"] == "exclusive" and price.get("custom_unit_amount") is None)
-            product = price["product"]
-            require(product["object"] == "product" and product["livemode"] is True
-                    and product["active"] is True and product["tax_code"] == tax)
-            return price
+            prices = {}
+            for key, (price_id, tax_code) in self.catalog.prices(keys).items():
+                prices[key] = api.prices.retrieve(price_id, {"expand": ["product"]}).to_dict()
+                verify_price(prices[key], self.catalog.products[key], price_id, tax_code)
+            return prices
         except ProductionHold:
             raise
         except (stripe_sdk.StripeError, OSError, ValueError, TypeError, KeyError, AttributeError):
             hold("Live Stripe catalog or tax verification unavailable.")
 
-    def public_status(self, sid, *, jacket=False):
+    def public_status(self, sid):
         """Read an attached public session from Stripe, never trust return URL fields.
 
         Return only the state and, for an open unpaid session, the same locked
@@ -253,21 +249,10 @@ class ProductionStripeReader:
         require(matches(LIVE_SESSION, sid), "Invalid live Checkout Session.")
         try:
             session = self.client.v1.checkout.sessions.retrieve(sid).to_dict()
-            meta = session["metadata"]
-            price_id = JACKET_PRICE if jacket else self.hat_price
             require(session["id"] == sid and session["object"] == "checkout.session"
                     and session["livemode"] is True and session["mode"] == "payment"
-                    and session["currency"] == "usd" and session["ui_mode"] == "elements"
-                    and meta["sc_live_mode"] == (JACKET_MARKER if jacket else MARKER)
-                    and meta["sc_live_price"] == price_id)
-            lines = json.loads(meta["sc_live_lines"])
-            quote = jacket_quote(lines) if jacket else hat_quote(lines)
-            shipping = int(meta["sc_live_shipping_cents"])
-            address = session["collected_information"]["shipping_details"]["address"]
-            signed = _signed_fields(self.secret, sid, price_id, lines,
-                                    meta["sc_live_shipping"], shipping, address)
-            require(all(isinstance(meta.get(k),str) and hmac.compare_digest(meta[k], v)
-                        for k,v in signed.items()), "Live order signature changed.")
+                    and session["currency"] == "usd" and session["ui_mode"] == "elements")
+            lines, quote, _, shipping, address = signed_order(session, self.secret, self.catalog)
             status, payment = session["status"], session["payment_status"]
             if status == "complete" and payment == "paid":
                 return "paid", None
@@ -302,12 +287,11 @@ class ProductionStripeReader:
         require(matches(LIVE_SESSION, sid), "Invalid live Checkout Session.")
         try:
             session = self.client.v1.checkout.sessions.retrieve(sid).to_dict()
-            mode = session["metadata"]["sc_live_mode"]
             require(session["id"] == sid and session["livemode"] is True
-                    and session["payment_status"] == "paid" and mode in {MARKER, JACKET_MARKER})
+                    and session["payment_status"] == "paid" and session["metadata"]["sc_live_mode"] == MARKER)
             email = (session.get("customer_details") or {}).get("email") or session.get("customer_email") or ""
-            return {"email": email, "lines": json.loads(session["metadata"]["sc_live_lines"]),
-                    "total": session["amount_total"], "jacket": mode == JACKET_MARKER}
+            return {"email": email, "lines": unpack(session["metadata"]["sc_live_lines"]),
+                    "total": session["amount_total"]}
         except ProductionHold:
             raise
         except (stripe_sdk.StripeError, OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -321,13 +305,10 @@ class ProductionStripeReader:
             session = api.checkout.sessions.retrieve(sid, {"expand": [
                 "payment_intent.latest_charge.balance_transaction"]}).to_dict()
             require(session["id"] == sid)
-            jacket=session.get("metadata",{}).get("sc_live_mode")==JACKET_MARKER
-            require(not jacket or self.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled",
-                    "Standard jacket fulfillment is not released.")
-            price=self.verified_catalog(jacket=True) if jacket else self.verified_catalog()
+            quote = order_quote(self.catalog, unpack(session["metadata"]["sc_live_lines"]))
+            prices = self.verified_catalog(self.catalog.quantities(quote))
             items = api.checkout.sessions.line_items.list(sid, {"limit": 100}).to_dict()
-            return verify_paid_plan(session, items, price, secret=self.secret,
-                                    expected_price=JACKET_PRICE if jacket else self.hat_price, expected_tax_code=JACKET_TAX if jacket else self.hat_tax, jacket=jacket)
+            return verify_paid_plan(session, items, prices, secret=self.secret, catalog=self.catalog)
         except ProductionHold:
             raise
         except (stripe_sdk.StripeError, OSError, ValueError, TypeError, KeyError, AttributeError):

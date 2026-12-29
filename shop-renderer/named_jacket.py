@@ -23,9 +23,8 @@ from checkout import CheckoutError
 from jacket_artwork_proof import PANEL_SPECS, encode, front_from_measured_geometry
 from production_art import DPI, build_back_candidate
 from production_preflight import ProductionHold
-from standard_jacket import FILES, VARIANTS, approved_jacket_items
+from standard_jacket import FILES, VARIANTS
 
-FLAG = "SHOP_LIVE_NAMED_JACKETS"
 # Printful rejects file URLs whose host contains "printful" ("not a valid URL"),
 # which rules out this service's onrender.com name. This is a custom domain of
 # the same service.
@@ -141,27 +140,11 @@ class PrintArt:
         return hashlib.md5(data, usedforsecurity=False).hexdigest()
 
 
-def is_named(lines):
-    return bool(lines[0].get("name"))
-
-
-def unnamed(quote):
-    """The same jacket without lettering, for stock and cost checks."""
-    return {**quote, "lines": [{**line, "name": "", "preview_id": ""} for line in quote["lines"]]}
-
-
-def named_items(quote, catalog, art):
-    # Same garment, so the standard product still proves size and stock.
-    approved_jacket_items(unnamed(quote), catalog)
+def named_item(line, art):
     if art is None:
         hold("Jacket print files are not available.")
-    line, = quote["lines"]
-    return [{"variant_id": VARIANTS[line["size"]][0], "quantity": line["quantity"],
-             "files": art.order_files(line["name"]), "options": OPTIONS}]
-
-
-def is_named_item(item):
-    return "files" in item
+    return {"variant_id": VARIANTS[line["variant"]][0], "quantity": line["quantity"],
+            "files": art.order_files(line["name"]), "options": OPTIONS}
 
 
 def files_pending(order):
