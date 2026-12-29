@@ -22,7 +22,7 @@ from standard_jacket import FILES, VARIANTS
 # Import modules, not test classes, so discovery does not run those tests twice.
 import test_production_checkout
 import test_production_orders
-from test_production_orders import SID
+from test_production_orders import SID, held_hat
 from test_production_payment import line
 from test_standard_jacket import catalog
 
@@ -48,10 +48,6 @@ def printful_item(expected, art):
             "files": [{"type": f["type"], "status": "ok", "hash": art.md5(f["url"], f["type"]), "dpi": 150,
                        "width": size_of(f["type"])[0], "height": size_of(f["type"])[1]}
                       for f in expected["files"]] + [{"type": "preview", "status": "waiting"}]}
-
-
-def held_hat(expected):
-    return {**deepcopy(test_production_orders.ART), **expected, "variant_id": 6789, "out_of_stock": False, "discontinued": False}
 
 
 class ArtTests(TestCase):
