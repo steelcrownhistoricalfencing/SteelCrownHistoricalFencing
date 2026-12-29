@@ -25,7 +25,10 @@ from production_preflight import ProductionHold
 from standard_jacket import FILES, VARIANTS, approved_jacket_items
 
 FLAG = "SHOP_LIVE_NAMED_JACKETS"
-ORIGIN = "https://steel-crown-printful-preview.onrender.com"
+# Printful rejects file URLs whose host contains "printful" ("not a valid URL"),
+# which rules out this service's onrender.com name. This is a custom domain of
+# the same service.
+PRINT_ORIGIN = "https://shop.steelcrownhistoricalfencing.com"
 ROUTE = re.compile(r"/jacket-print/([0-9a-f]{64})/([a-z_]+)\.png")
 # Change when the artwork or layout changes: Printful caches files by URL.
 VERSION = "v1"
@@ -112,7 +115,7 @@ class PrintArt:
                     self._ensure(placement, name)
         except (OSError, CheckoutError):
             hold("Personalized print files could not be prepared.")
-        return [{"type": p, "url": f"{ORIGIN}/jacket-print/{self.token(p, name)}/{p}.png"} for p in FILES]
+        return [{"type": p, "url": f"{PRINT_ORIGIN}/jacket-print/{self.token(p, name)}/{p}.png"} for p in FILES]
 
     def read(self, token, placement):
         if placement not in FILES or not re.fullmatch(r"[0-9a-f]{64}", token):
@@ -123,7 +126,7 @@ class PrintArt:
             return None
 
     def md5(self, url, placement):
-        match = ROUTE.fullmatch(url.removeprefix(ORIGIN))
+        match = ROUTE.fullmatch(url.removeprefix(PRINT_ORIGIN))
         data = self.read(match[1], placement) if match and match[2] == placement else None
         if data is None:
             hold("Personalized print file is missing.")

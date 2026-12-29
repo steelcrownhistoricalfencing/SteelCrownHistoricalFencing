@@ -509,6 +509,9 @@ directory (upload them at `/owner/artwork` and `/owner/jacket-front`).
   custom order. `named_jacket.py` therefore orders the catalog variant with six
   files by URL. Only the back depends on the name. The files are served from
   unguessable `/jacket-print/` URLs and backs are deleted after 90 days.
+- Those URLs use `shop.steelcrownhistoricalfencing.com`, a custom domain of this
+  Render service, because Printful rejects file hosts containing "printful".
+  Its DNS record (CNAME to the service's onrender.com name) must stay in place.
 - The worker creates a draft, waits while Printful downloads the files, and
   confirms only if the MD5 Printful reports for each panel matches our file.
   Anything else becomes `review_required`.

@@ -14,7 +14,8 @@ from PIL import Image
 import named_jacket
 from checkout import CheckoutError
 from jacket_draft import JacketDraft
-from named_jacket import FLAG, ORIGIN, PrintArt, named_item_matches, named_items, size_of
+from named_jacket import FLAG, PRINT_ORIGIN, PrintArt, named_item_matches, named_items, size_of
+from owner_review import ORIGIN
 from production_checkout import ProductionCheckout
 from production_orders import ProductionWorker, VerifiedPlan
 from production_payment import sign_checkout_plan, verify_paid_plan
@@ -66,6 +67,11 @@ class ArtTests(TestCase):
         self.assertEqual({p for p in FILES if a[p] != b[p]}, {"back"})
         self.assertNotIn("SMITH", "".join(a.values()))
         self.assertEqual(a["back"], {f["type"]: f["url"] for f in self.art.order_files("SMITH")}["back"])
+
+    def test_printful_accepts_the_file_host(self):
+        # Printful refuses any file host containing its own name.
+        self.assertNotIn("printful", PRINT_ORIGIN)
+        self.assertTrue(all(f["url"].startswith(PRINT_ORIGIN + "/") for f in self.art.order_files("SMITH")))
 
     def test_stored_file_is_reused_not_rendered_again(self):
         url = next(f["url"] for f in self.art.order_files("SMITH") if f["type"] == "back")
