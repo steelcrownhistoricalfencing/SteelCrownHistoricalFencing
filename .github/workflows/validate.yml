@@ -15,3 +15,13 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m mkdocs build --strict
       - run: python -m unittest discover -s tests
+  shop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r shop-renderer/requirements.txt
+      - run: python -m unittest discover -s shop-renderer
+      - run: node shop-renderer/test_checkout_browser_logic.js
