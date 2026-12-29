@@ -19,7 +19,7 @@ class PublicTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.ledger=DraftLedger(self.temp.name)
-        self.queue=ProductionQueue(self.ledger,NS(secret=SECRET),NS(approved={"Black":object()},provider=Mock()))
+        self.queue=ProductionQueue(self.ledger,NS(secret=SECRET,public_status=Mock(return_value=("expired",None))),NS(approved={"Black":object()},provider=Mock()))
         self.env=dict(SHOP_LIVE_PUBLIC_HATS="enabled",SHOP_LIVE_CHECKOUT="enabled",
                       STRIPE_LIVE_PUBLISHABLE_KEY="pk_live_FAKEONLY"+"X"*24)
         self.runtime=NS(env=self.env,queue=self.queue,enabled=lambda:True)
@@ -89,13 +89,51 @@ class PublicTests(unittest.TestCase):
         self.assertTrue(r["status"].startswith("409"))
         self.producer.return_value.create.assert_called_once()
         r,b=self.request(path=STATUS_PATH,query="token="+status_token)
-        self.assertIn("Waiting for payment verification",b)
+        self.assertIn("expired without a completed payment",b)
         self.assertNotIn(PUBLIC_SID,b)
         r,b=self.request(path=STATUS_PATH,query="token="+status_token[:-1]+"x")
         self.assertTrue(r["status"].startswith("404"))
         self.env["SHOP_LIVE_PUBLIC_HATS"]="disabled"
         r,b=self.request(path=STATUS_PATH,query="token="+status_token)
         self.assertTrue(r["status"].startswith("200"))
+
+    def test_status_reconciliation_and_resume_same_session(self):
+        token=self.token()
+        _,b=self.request(method="POST",fields={**self.fields,"csrf":token})
+        reference=self.producer.return_value.create.call_args.kwargs["return_url"].split("token=")[1]
+        query="token="+reference
+        fake=self.producer.return_value.create.return_value
+        self.queue.reader.public_status.return_value=("open_unpaid",fake)
+        r,b=self.request(path=STATUS_PATH,query=query)
+        self.assertIn("Resume secure payment",b)
+        self.assertNotIn(fake["client_secret"],b)
+        self.assertEqual(self.queue.status_counts(),{})
+        r,b=self.request(path=STATUS_PATH,query=query+"&resume=1")
+        self.assertIn(fake["client_secret"],b)
+        self.assertIn("script-src",r["headers"]["Content-Security-Policy"])
+        self.producer.return_value.create.assert_called_once()
+        self.queue.reader.public_status.return_value=("expired",None)
+        r,b=self.request(path=STATUS_PATH,query=query+"&resume=1")
+        self.assertIn("expired without a completed payment",b)
+        self.assertNotIn(fake["client_secret"],b)
+        self.queue.reader.public_status.return_value=("paid",None)
+        for _ in range(2):
+            r,b=self.request(path=STATUS_PATH,query=query+"&session_id=forged&redirect_status=succeeded&payment_intent=forged")
+            self.assertIn("Payment notification received",b)
+            self.assertNotIn(PUBLIC_SID,b)
+        self.assertEqual(self.queue.status_counts(),{"queued":1})
+        self.assertEqual(self.queue.reader.public_status.call_count,4)
+        self.producer.return_value.create.assert_called_once()
+
+    def test_status_unavailable_does_not_invite_retry(self):
+        token=self.token()
+        self.request(method="POST",fields={**self.fields,"csrf":token})
+        query="token="+self.producer.return_value.create.call_args.kwargs["return_url"].split("token=")[1]
+        self.queue.reader.public_status.side_effect=OSError("synthetic")
+        r,b=self.request(path=STATUS_PATH,query=query+"&resume=1")
+        self.assertIn("Do not pay again yet",b)
+        self.assertNotIn("Resume secure payment",b)
+        self.assertEqual(self.queue.status_counts(),{})
 
     def test_cart_quantity_signed_and_validated(self):
         r,b=self.request(query="quantity=3")
@@ -117,3 +155,4 @@ class PublicTests(unittest.TestCase):
         self.assertEqual(slots.reserve("0"*32,self.clock),"duplicate")
 
 if __name__=="__main__":unittest.main()
+
