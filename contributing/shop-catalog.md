@@ -15,11 +15,14 @@ Prices on pages must match the server. The server never accepts a price from a b
 
 ## Sell a product for real
 
-Real checkout is currently written for two products: `HAT_*` in `production_orders.py`, and `standard_jacket.py` with `named_jacket.py`. A new product needs:
+`shop-renderer/live_catalog.py` lists everything the store sells. The cart, checkout, payment check, fulfillment, order pages and emails all read it. For a fixed design:
 
-1. A live Stripe price, tax-exclusive, with the correct product tax code.
-2. A synced Printful product, with its variant and artwork IDs pinned in the server so changed artwork stops orders instead of printing the wrong thing.
-3. An entry in the live checkout, payment check and fulfillment check, with its own sales switch, and tests for each.
-4. An owner-approved sample or proof, then one real order followed from payment to tracking before the switch is left on.
+1. Finish the product in the Steel Crown store in Printful and look at every variant. All variants must have the same price.
+2. In live Stripe, create a product with the right tax code and a one-time USD price, tax exclusive.
+3. In the Render shell, in `shop-renderer`, run `python product_setup.py <Printful product ID>`. Paste the entry it prints into `PRODUCTS`, and fill in each `CHANGE_ME`. `key` must match the page's address and its `data-product`.
+4. On the page, list the options as radio buttons named `variant` with the same names as the entry, or set `data-variant` if there is only one.
+5. Run the tests, deploy with the switch off, then check the margin and place one real order before you leave the switch on.
 
-Never reuse another product's Stripe price, and never open sales by editing the website alone.
+The entry approves the artwork exactly as saved. If someone edits the product in Printful, orders for it stop until the entry is updated. That is deliberate.
+
+A product that takes a name needs its own artwork code, like `Jacket` in `live_catalog.py` and `named_jacket.py`. Never open sales by editing the website alone.

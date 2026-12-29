@@ -62,8 +62,10 @@ hide:
         <div class="sc-shop-total" data-buying hidden>
           <span>Subtotal</span><strong data-subtotal>$69.00</strong>
         </div>
-        <button type="submit" class="sc-shop-test-button" data-order-button data-buying hidden disabled>Order without a name</button>
+        <button type="submit" class="sc-shop-test-button" data-order-button data-buying hidden disabled>Add to cart without a name</button>
         <p class="sc-order-note" data-order-note data-buying hidden></p>
+        <p class="sc-order-note" data-order-status role="status" aria-live="polite"></p>
+        <p class="sc-order-note" data-view-cart hidden><a href="../cart/">View cart and check out →</a></p>
       </form>
       <noscript><p>Turn on JavaScript to preview and order.</p></noscript>
       <div class="sc-product-details">

@@ -13,7 +13,7 @@ import time
 from urllib.parse import urlsplit
 
 from checkout import digest
-from public_hats import JACKET_STATUS, STATUS_PATH, PublicHats
+from public_shop import STATUS_PATH, PublicSlots, status_token
 from storefront import CONTACT, ORIGIN
 
 EMAIL = re.compile(r"[^\s@<>,;\x00-\x1f\x7f]+@[^\s@<>,;\x00-\x1f\x7f]+\.[^\s@<>,;\x00-\x1f\x7f]+")
@@ -33,13 +33,6 @@ def money(cents):
     return f"${cents / 100:,.2f}"
 
 
-def describe(line):
-    if line["product"] == "team-jacket":
-        name = f', "{line["name"]}" on the back' if line.get("name") else ""
-        return f'{line["quantity"]} x Steel Crown Team Jacket, size {line["size"]}{name}'
-    return f'{line["quantity"]} x Steel Crown Dad Hat, {line["color"]}'
-
-
 def tracking_links(order):
     """(shipment ID, https tracking URL) for each shipment Printful reports."""
     links = []
@@ -52,8 +45,9 @@ def tracking_links(order):
 
 
 class OrderMail:
-    def __init__(self, env, ledger, reader, provider, *, send=gmail, clock=time.time):
+    def __init__(self, env, ledger, reader, provider, catalog, *, send=gmail, clock=time.time):
         self.env, self.ledger, self.reader, self.provider = env, ledger, reader, provider
+        self.catalog, self.slots = catalog, PublicSlots(ledger)
         self.send, self.clock = send, clock
         self.next = {}
         with ledger.transaction() as db:
@@ -75,20 +69,18 @@ class OrderMail:
         with self.ledger.transaction() as db:
             db.execute("INSERT OR IGNORE INTO order_mail VALUES (?,?,?)", (sid, kind, int(self.clock())))
 
-    def _status_link(self, sid, jacket):
-        with self.ledger.transaction() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS public_hat_checkouts(
-                nonce TEXT PRIMARY KEY, created_at INTEGER NOT NULL, session_id TEXT UNIQUE)""")
-            row = db.execute("SELECT nonce FROM public_hat_checkouts WHERE session_id=?", (sid,)).fetchone()
-        if not row:
-            return ""
-        path = JACKET_STATUS if jacket else STATUS_PATH
-        return f"{ORIGIN}{path}?token={PublicHats.status_token(self.reader.secret, row[0])}"
+    def _items(self, lines):
+        cards = map(self.catalog.card, lines)
+        return "\n".join(f'{c["quantity"]} x {c["title"]}, {c["details"]}' + (f', "{c["name"]}" on the back' if c["name"] else "") for c in cards)
+
+    def _status_link(self, sid):
+        nonce = self.slots.nonce(sid)
+        return f"{ORIGIN}{STATUS_PATH}?token={status_token(self.reader.secret, nonce)}" if nonce else ""
 
     def _owner(self, sid, stuck):
         order = self.reader.mail_details(sid)
         reference = "sc-" + digest("live:" + sid)[:24]
-        items = "\n".join(describe(line) for line in order["lines"])
+        items = self._items(order["lines"])
         if stuck:
             subject = "ACTION NEEDED: a paid order is stuck"
             intro = ("A customer has paid, but the store could not finish sending the order to Printful. "
@@ -105,9 +97,9 @@ class OrderMail:
         order = self.reader.mail_details(sid)
         if not EMAIL.fullmatch(order["email"]):
             return
-        link = self._status_link(sid, order["jacket"])
+        link = self._status_link(sid)
         self._message(order["email"], "Your Steel Crown order", (
-            "Thank you for your order!\n\n" + "\n".join(describe(line) for line in order["lines"])
+            "Thank you for your order!\n\n" + self._items(order["lines"])
             + f"\nTotal paid: {money(order['total'])}\n\n"
             "Everything is made to order, so it takes a little time before it ships. "
             "We'll email you a tracking link when it's on its way.\n\n"
@@ -123,7 +115,7 @@ class OrderMail:
         new = [(i, url) for i, url in tracking_links(order) if "shipped:" + i not in already]
         if new:
             details = self.reader.mail_details(sid)
-            link = self._status_link(sid, details["jacket"])
+            link = self._status_link(sid)
             for shipment, url in new:
                 if EMAIL.fullmatch(details["email"]):
                     self._message(details["email"], "Your Steel Crown order has shipped",

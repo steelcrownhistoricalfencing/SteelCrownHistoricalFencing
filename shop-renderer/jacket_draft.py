@@ -9,11 +9,11 @@ from urllib.parse import parse_qs
 
 from checkout import CheckoutError, digest, normalized_name
 from draft_ledger import LookupUnavailable
-from named_jacket import FILES, named_item_matches, named_items
+from named_jacket import FILES, named_item_matches
 from owner_review import ORIGIN, document, esc
 from production_orders import REF
 from production_preflight import ProductionHold
-from standard_jacket import VARIANTS, jacket_line, jacket_quote
+from standard_jacket import VARIANTS
 
 PATH = "/owner/jacket-draft"
 RECIPIENT = {"name": "DRAFT CHECK - DO NOT SHIP", "address1": "100 N Tryon St", "city": "Charlotte",
@@ -47,9 +47,9 @@ class JacketDraft:
         self.owner, self.runtime = owner, runtime
 
     def create(self, worker, size, name):
-        quote = jacket_quote([jacket_line(size, 1, name, "d" * 32 if name else "")])
+        quote = worker.catalog.quote([{"product": "team-jacket", "variant": size, "name": name, "quantity": 1}])
         reference = "sc-" + digest("draft-check:" + secrets.token_hex(16))[:24]
-        items = named_items(quote, worker.provider.jacket_product(), worker.art)
+        items = worker.catalog.items(quote, worker.provider)
         worker.provider.create({"external_id": reference, "recipient": RECIPIENT, "shipping": "STANDARD", "items": items})
         return reference
 
@@ -59,7 +59,7 @@ class JacketDraft:
             order = worker.provider.lookup(reference) if REF.fullmatch(reference) else None
             if order is None:
                 raise CheckoutError(404, "Draft not found.")
-            rows, match = compare(order, worker.art)
+            rows, match = compare(order, worker.catalog.art)
             body = (f'<article><h2>Draft {esc(order["id"])} · {esc(order["status"])}</h2><ul>'
                     + "".join(f'<li>{esc(t)}: {esc(s)}, {esc(d)}, {esc(dpi)} DPI, {"same file" if same else "NOT the same file"}</li>'
                               for t, s, d, dpi, same in rows)
@@ -86,7 +86,7 @@ class JacketDraft:
                 raise CheckoutError(404, "Not found.")
             if method == "POST" and environ.get("HTTP_ORIGIN") != ORIGIN:
                 raise CheckoutError(403, "Invalid request origin.")
-            if not self.runtime.start() or self.runtime.queue.worker.art is None:
+            if not self.runtime.start() or self.runtime.queue.worker.catalog.art is None:
                 raise CheckoutError(503, "Jacket fulfillment is not enabled.")
             worker = self.runtime.queue.worker
             if method == "GET":

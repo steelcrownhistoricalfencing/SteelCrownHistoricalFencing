@@ -15,7 +15,7 @@ hide:
       <h2>Order summary</h2>
       <div class="sc-cart-summary-row"><span>Subtotal</span><strong data-cart-total>—</strong></div>
       <p class="sc-cart-note">Shipping and sales tax are added before you pay.</p>
-      <a class="sc-checkout-action" data-cart-next href="../" hidden>Check out</a>
+      <button type="button" class="sc-checkout-action" data-cart-next>Check out</button>
       <p class="sc-cart-note" data-cart-status role="status" aria-live="polite"></p>
     </aside>
   </div>

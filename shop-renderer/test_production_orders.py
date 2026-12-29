@@ -9,14 +9,14 @@ import json
 
 from draft_ledger import DraftLedger, LookupUnavailable
 from production_preflight import ProductionHold
-from production_orders import (ApprovedHat, PrintfulProduction, ProductionWorker,
-                               VerifiedPlan, design_signature, CREATE, ORDER_ACCESS)
+from live_catalog import Approved, LiveCatalog, design_signature
+from production_orders import PrintfulProduction, ProductionWorker, VerifiedPlan, CREATE, ORDER_ACCESS
 from test_production_preflight import example
 
 SID = "cs_live_syntheticnotarealorder"
 ART = {"files":[{"id":789,"type":"embroidery_front","hash":"a"*32,"status":"ok"}],
        "options":[{"id":"embroidery_type","value":"flat"},{"id":"thread_colors","value":["#ffffff"]}]}
-HATS = [{"product":"dad-hat","color":"Black","quantity":1}]
+HATS = [{"product":"dad-hat","variant":"Black","name":"","quantity":1}]
 
 
 class FakePrintful:
@@ -36,7 +36,7 @@ class FakePrintful:
         self.skip_creation=False
         self.skip_confirmation=False
 
-    def product(self):return deepcopy(self.catalog)
+    def product(self,path):return deepcopy(self.catalog)
     def lookup(self,_):return deepcopy(self.order)
     def estimate(self,_):return {"costs":deepcopy(self.estimate_cost)}
     def create(self,payload):
@@ -64,7 +64,7 @@ class WorkerTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.db=DraftLedger(Path(temp.name))
         self.remote=FakePrintful()
-        self.approval={"Black":ApprovedHat(12345,6789,design_signature(ART))}
+        self.approval=LiveCatalog({},hats={"Black":Approved(12345,6789,design_signature(ART))})
         self.session=example()
         self.session["collected_information"]={"shipping_details":{"name":"Synthetic buyer",
             "address":{"line1":"100 Example Ave","line2":None,"city":"Belmont","state":"NC",
@@ -117,7 +117,7 @@ class WorkerTests(unittest.TestCase):
         self.remote.catalog["sync_variants"][0]["files"][0]["hash"]="b"*32
         with self.assertRaises(ProductionHold):self.worker().process(SID)
         self.remote.catalog["sync_variants"][0]["files"]=deepcopy(ART["files"])
-        self.lines=[{"product":"team-jacket","size":"M","name":"","preview_id":"","quantity":1}]
+        self.lines=[{"product":"team-jacket","variant":"M","name":"","quantity":1}]
         with self.assertRaises(ProductionHold):self.worker().process(SID)
         self.assertEqual((self.remote.creates,self.remote.confirms),(0,0))
 

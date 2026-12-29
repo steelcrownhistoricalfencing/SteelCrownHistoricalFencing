@@ -454,21 +454,7 @@ working capital, tax/fee coverage, order confirmation/tracking and customer
 policies; perform one separately authorized controlled real order before public
 launch. No jacket production file or physical sample is approved by this change.
 
-Owner pilot: `/owner/live-pilot` is independently protected by owner sign-in,
-same-origin POST and a keyed CSRF token. It requires
-`SHOP_LIVE_OWNER_PILOT=enabled` **in addition to** all four existing live
-release gates and a successfully started production runtime. Do not enable
-until the dedicated production token, verified sample manifest, active
-Stripe webhook, real provider API contract and mounted ledger are verified.
-This route allows one approved hat, a US shipping address, a receipt email
-and a total no greater than USD 60. Stripe Elements receives payment
-details directly. The owner sees the total including shipping and tax before
-confirming. The durable production ledger permits only one session reservation
-even across redeploys. An ambiguous attempt remains locked; reconcile its
-Stripe and Printful state before any operator-controlled recovery. A browser
-return is not proof of payment: the signed webhook and independent queue
-determine fulfillment status. No public checkout route is released by this
-change, and no physical sample is approved by it.
+The owner-only hat pilot page has been removed. Use one real order through the store instead.
 
 #### Public black hat release
 The owner may explicitly authorize a limited public release instead of the private
@@ -503,10 +489,15 @@ Set each to `enabled` or `disabled` on Render, then redeploy the current commit.
 | --- | --- |
 | `SHOP_LIVE_PUBLIC_HATS` | Black hats |
 | `SHOP_LIVE_SELL_JACKETS` | Jackets |
-| `SHOP_LIVE_NAMED_JACKETS` | Names on jackets. Leave on while any named order is unfinished. |
+| `SHOP_LIVE_NAMED_JACKETS` | Names on jackets |
 
-`SHOP_LIVE_PUBLIC_JACKETS` does not open sales. It lets paid jackets be made, so
-leave it on, along with the webhook, payment verification and fulfillment settings.
+These only stop new sales. Paid orders are still made. To stop everything,
+including paid orders, set `SHOP_LIVE_FULFILLMENT` to `disabled`.
+`SHOP_LIVE_PUBLIC_JACKETS` and `SHOP_LIVE_OWNER_PILOT` are no longer used.
+
+One cart can mix every product: up to 8 different items, 5 of each and $500 of
+merchandise. It becomes one Stripe payment and one Printful order, which may ship
+in separate packages. `live_catalog.py` holds the products and limits.
 
 If any paid order ends in `review_required` or `reconcile_required`, every product
 stops selling until it is resolved.
@@ -530,13 +521,13 @@ either way. Only the Stripe session ID and which messages were sent are stored.
 #### Jackets, plain and personalized
 
 Supersedes earlier notes here that say personalized jackets cannot be fulfilled.
-Set `SHOP_LIVE_NAMED_JACKETS=enabled` to sell them. All jackets need every
-standard jacket flag, `SHOP_ARTWORK_DIR`, and both original artwork files in that
+Set `SHOP_LIVE_NAMED_JACKETS=enabled` to sell them. All jackets need
+`SHOP_ARTWORK_DIR` and both original artwork files in that
 directory (upload them at `/owner/artwork` and `/owner/jacket-front`).
 
-- Checkout takes the size and name from a completed preview, which lasts 30
-  minutes, and signs them into the Stripe order. An expired preview is refused,
-  never replaced with an unnamed jacket.
+- A finished preview gives the cart a signed approval for that exact name, valid
+  for every size. Without it a named jacket is refused, never replaced with an
+  unnamed one. Changing `VERSION` in `named_jacket.py` voids old approvals.
 - Plain and personalized jackets print the same files, made by `production_art.py`.
   The back logo is a 13" circle with its top edge fixed, to leave room for patches
   below it. The synchronized Printful product and template keep an older 14.9" logo;

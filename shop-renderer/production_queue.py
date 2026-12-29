@@ -41,8 +41,8 @@ class ProductionQueue:
             db.execute("INSERT OR IGNORE INTO live_payment_queue VALUES (?, 'queued', 0, ?, 0, '')",
                        (sid, int(self.clock())))
 
-    def reconcile_public_status(self, sid, *, jacket=False):
-        state, payment = self.reader.public_status(sid, jacket=jacket)
+    def reconcile_public_status(self, sid):
+        state, payment = self.reader.public_status(sid)
         if state == "paid":
             self._enqueue_verified_trigger(sid)
         return state, payment

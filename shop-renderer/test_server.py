@@ -70,7 +70,8 @@ class RendererTest(unittest.TestCase):
             self.assertEqual((j["status"],len(j["images"]),j["images"][1]["label"]),("completed",2,"Model back"))
             self.assertIsNone(self.renderer.artwork(j["id"],"back"))
             self.assertEqual(self.renderer.preview_design(j["id"]),("L",name))
-            self.assertEqual(self.renderer.preview_photo(j["id"]),"https://files.cdn.printful.com/test.jpg")
+            self.assertEqual(self.renderer.preview_photo(name),"https://files.cdn.printful.com/test.jpg")
+            self.assertIsNone(self.renderer.preview_photo("SOMEONE ELSE"))
         self.assertEqual(len(self.renders()),2)
     def test_same_name_in_another_size_needs_no_new_render(self):
         first=self.renderer.start("L","SMITH")
@@ -223,7 +224,7 @@ class RendererTest(unittest.TestCase):
             response=app(env,lambda s,h:status.append((s,h)))
             return status[0], json.loads(b"".join(response))
         self.assertEqual(call("GET","/healthz")[0][0],"200 OK")
-        for host,path,query,to in (("steel-crown-printful-preview.onrender.com","/shop/team-jacket","size=L","https://shop.steelcrownhistoricalfencing.com/shop/team-jacket?size=L"),
+        for host,path,query,to in (("steel-crown-printful-preview.onrender.com","/shop/order","token=x","https://shop.steelcrownhistoricalfencing.com/shop/order?token=x"),
                                    ("shop.steelcrownhistoricalfencing.com","/","","https://steelcrownhistoricalfencing.com/shop/")):
             seen={}
             app({"REQUEST_METHOD":"GET","PATH_INFO":path,"QUERY_STRING":query,"HTTP_HOST":host},lambda s,h:seen.update(h,status=s))
@@ -236,5 +237,24 @@ class RendererTest(unittest.TestCase):
             self.assertEqual(status[0],"202 Accepted")
             self.assertEqual(job["status"],"pending")
             self.assertNotIn("task_key",job)
+        catalog=call("GET","/api/shop")[1]["products"]
+        self.assertEqual(catalog["team-jacket"]["price"],6900)
+        self.assertFalse(any(p["on_sale"] for p in catalog.values()))
+    def test_finished_named_preview_can_be_ordered(self):
+        from production_runtime import ProductionRuntime
+        from public_shop import approval
+        from types import SimpleNamespace as NS
+        runtime=ProductionRuntime({})
+        app=application_factory(self.renderer,production=runtime)
+        self.renderer.panels=lambda:PANELS
+        def get(job):
+            seen=[]
+            return json.loads(b"".join(app({"REQUEST_METHOD":"GET","PATH_INFO":"/api/previews/"+job},lambda s,h:seen.append(s))))
+        named,plain=(self.renderer.start("L",n)["id"] for n in ("SMITH",""))
+        runtime.queue=NS(reader=NS(secret=b"s"*32))
+        self.assertNotIn("approval",get(named))
+        self.now+=12
+        self.assertEqual(get(named)["approval"],approval(b"s"*32,"SMITH"))
+        self.assertNotIn("approval",get(plain))
 
 if __name__ == "__main__": unittest.main()

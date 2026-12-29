@@ -6,7 +6,7 @@ hide:
   - navigation
 ---
 
-<div class="sc-shop sc-product-page" data-sc-shop data-product="dad-hat" data-price-cents="2700" markdown="0">
+<div class="sc-shop sc-product-page" data-sc-shop data-product="dad-hat" data-variant="Black" data-price-cents="2700" markdown="0">
   <nav class="sc-store-breadcrumb" aria-label="Shop breadcrumb"><a href="../">Shop all</a><span aria-hidden="true">/</span><span aria-current="page">Dad Hat</span><a class="sc-cart-link" href="../cart/">Cart <span data-cart-count>0</span></a></nav>
   <p class="sc-shop-notice" data-shop-notice>Hats are coming soon.</p>
   <div class="sc-shop-grid">
