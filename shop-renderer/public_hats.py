@@ -11,12 +11,13 @@ import secrets
 import time
 from urllib.parse import parse_qs, urlsplit
 
-from checkout import CheckoutError, digest
+from checkout import CheckoutError, PREVIEW, digest
 from live_pilot import FIELDS, payment_page
 from owner_review import ORIGIN, document, esc
 from production_checkout import ProductionCheckout
 from production_orders import LIVE_SESSION
 from shipping import STATES, full_destination
+from named_jacket import FLAG as NAMED_FLAG
 from standard_jacket import VARIANTS, jacket_line
 
 CHECKOUT_PATH = "/shop/black-hat"
@@ -82,7 +83,15 @@ def shell(title,body):
                     f'<nav><a href="{SHOP}">Return to shop</a></nav>')
 
 
-def order_form(token, quantity, size=None):
+def split_jacket(key):
+    """Size, preview ID and name from a signed jacket selection."""
+    size,_,rest=key.partition(":")
+    preview,_,name=rest.partition(":")
+    return size,preview,name
+
+
+def order_form(token, quantity, key=None):
+    size,_,lettering=split_jacket(key) if key else (None,"","")
     def field(name,label,autocomplete,maxlen=160,kind="text",required=True):
         return (f'<p><label for="{name}">{label}</label><br><input id="{name}" name="{name}" '
                 f'type="{kind}" autocomplete="{autocomplete}" maxlength="{maxlen}" '
@@ -91,11 +100,11 @@ def order_form(token, quantity, size=None):
     title="Steel Crown Team Jacket" if size else "Black dad hat"
     label=f"{title} · {size}" if size else title
     path=JACKET_PATH if size else CHECKOUT_PATH
-    selector=f"Jacket:{size}" if size else "Black"
+    selector=f"Jacket:{key}" if size else "Black"
     price=69 if size else 27
-    desc="Standard jacket, no personalized lettering." if size else "Embroidered crown, adjustable fit."
+    desc=(f"Name on the back: {lettering}. It will be printed exactly as shown, so check the spelling." if lettering else "Standard jacket, no personalized lettering.") if size else "Embroidered crown, adjustable fit."
     return shell("Order your Steel Crown jacket" if size else "Order your Steel Crown hat",
-        f'<article><h2>{quantity} × {esc(label)} · ${quantity*price:.2f}</h2><p>{desc} '
+        f'<article><h2>{quantity} × {esc(label)} · ${quantity*price:.2f}</h2><p>{esc(desc)} '
         'US delivery only. Shipping and applicable sales tax are added before payment.</p>'
         f'<p><a href="{SHOP}{"team-jacket/" if size else "cart/"}">Edit your selection</a></p></article>'
         f'<article><form method="post" action="{path}">'
@@ -111,7 +120,8 @@ def order_form(token, quantity, size=None):
 
 
 class PublicHats:
-    def __init__(self,runtime,shipping,*,clock=time.time,producer=ProductionCheckout):
+    def __init__(self,runtime,shipping,*,clock=time.time,producer=ProductionCheckout,previews=None):
+        self.previews=previews
         self.runtime,self.shipping,self.clock,self.producer=runtime,shipping,clock,producer
 
     def ready(self):
@@ -132,6 +142,10 @@ class PublicHats:
 
     def jacket_ready(self):
         return self.ready() and self.runtime.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled"
+
+    def named_ready(self):
+        return (self.jacket_ready() and self.runtime.env.get(NAMED_FLAG)=="enabled"
+                and self.previews is not None and getattr(self.runtime.queue.worker,"art",None) is not None)
 
     def _form_token(self,secret,quantity,size=None):
         now=int(self.clock())
@@ -255,6 +269,13 @@ class PublicHats:
                     sizes=query.get("size",[""])
                     if len(sizes)!=1 or sizes[0] not in VARIANTS:raise CheckoutError(400,"Choose a valid jacket size.")
                     size=sizes[0]
+                    preview=query.get("preview",[""])[0]
+                    if preview:
+                        if not self.named_ready():raise CheckoutError(503,"Personalized jackets are not available at the moment.")
+                        design=self.previews(preview) if PREVIEW.fullmatch(preview) else None
+                        if design is None or design[0]!=size or not design[1]:
+                            raise CheckoutError(409,"Your jacket preview has expired. Return to the shop and create it again.")
+                        size=f"{size}:{preview}:{design[1]}"
                 return respond(200,order_form(self._form_token(secret,quantity,size),quantity,size))
             if method!="POST" or environ.get("HTTP_ORIGIN")!=ORIGIN:
                 raise CheckoutError(403,"Invalid checkout request.")
@@ -270,12 +291,14 @@ class PublicHats:
                 raise CheckoutError(400,"Choose between 1 and 5 items.")
             quantity=int(f["quantity"])
             size=f["color"].removeprefix("Jacket:") if jacket and f["color"].startswith("Jacket:") else None
-            if jacket and size not in VARIANTS:raise CheckoutError(400,"Choose a valid jacket size.")
+            if jacket and (size is None or split_jacket(size)[0] not in VARIANTS):raise CheckoutError(400,"Choose a valid jacket size.")
             form_nonce=self._check_token(secret,f["csrf"],quantity,size)
             if (not jacket and f["color"]!="Black") or not 1<=len(f["name"])<=160 or any(ord(c)<32 or ord(c)==127 for c in f["name"]):
                 raise CheckoutError(400,"Enter a valid recipient name and product selection.")
             if not 1<=len(f["email"])<=254 or not re.fullmatch(r"[^\s@\x00-\x1f\x7f]+@[^\s@\x00-\x1f\x7f]+\.[^\s@\x00-\x1f\x7f]+",f["email"]):
                 raise CheckoutError(400,"Enter a valid receipt email.")
+            if jacket and split_jacket(size)[2] and not self.named_ready():
+                raise CheckoutError(503,"Personalized jackets are not available at the moment.")
             address={"country":"US",**{k:f[k] for k in ("line1","line2","city","state","postal_code")}}
             full_destination(address)
             slots=PublicSlots(queue.ledger)
@@ -285,8 +308,9 @@ class PublicHats:
             if result!="reserved":
                 raise CheckoutError(409,"This checkout was already opened. Do not submit a duplicate order.")
             status_path=(JACKET_STATUS if jacket else STATUS_PATH)+"?token="+self.status_token(secret,form_nonce)
-            producer=self.producer(queue.reader,queue.worker.provider,self.shipping,queue.worker.approved,env=self.runtime.env)
-            lines=[jacket_line(size,quantity)] if jacket else [{"product":"dad-hat","quantity":quantity,"color":"Black"}]
+            producer=self.producer(queue.reader,queue.worker.provider,self.shipping,queue.worker.approved,env=self.runtime.env,art=getattr(queue.worker,"art",None))
+            jacket_size,preview,lettering=split_jacket(size) if jacket else (None,"","")
+            lines=[jacket_line(jacket_size,quantity,lettering,preview)] if jacket else [{"product":"dad-hat","quantity":quantity,"color":"Black"}]
             result=producer.create(lines,f["name"],address,
                                    customer_email=f["email"],max_total=50000 if jacket else MAX_TOTAL,return_url=ORIGIN+status_path)
             slots.attach(form_nonce,result["session_id"])

@@ -130,10 +130,16 @@
       function refreshOrder() {
         const matching=selectedRender && selectedRender.size===size() && selectedRender.name===name();
         const valid=validate();
-        const live=shop.dataset.liveJacketReady==="yes";
-        orderButton.disabled=busy || !size() || !valid || (live ? !!name() : (!!name() && !matching));
+        const live=shop.dataset.liveJacketReady==="yes", liveNames=shop.dataset.liveNamesReady==="yes";
+        orderButton.disabled=busy || !size() || !valid || (live && !liveNames ? !!name() : (!!name() && !matching));
         if(live){
-          orderButton.textContent="Buy standard jacket";
+          orderButton.textContent=liveNames && name() ? "Buy personalized jacket" : "Buy standard jacket";
+          if(orderNote && liveNames && name()){
+            orderNote.textContent=busy ? "Wait for your personalized preview to finish."
+              : !matching ? "Generate your preview and check the name before ordering."
+              : "The name will be printed exactly as shown in your preview. Check the spelling before you buy.";
+            return;
+          }
           if(orderNote)orderNote.textContent=name()?"Personalized jackets are preview-only for now. Clear the name to order the standard jacket.":"US shipping and applicable sales tax are added before payment. Jacket and hat orders are separate.";
           return;
         }
@@ -243,8 +249,13 @@
         const data=new FormData(form);
         if (orderButton.disabled || !validate() || !form.reportValidity() || !sizes.has(data.get("size")) || !quantities.has(data.get("quantity"))) return;
         if(shop.dataset.liveJacketReady==="yes"){
-          if(name())return;
-          location.href=api+"/shop/team-jacket?"+new URLSearchParams({size:data.get("size"),quantity:data.get("quantity")});
+          const order={size:data.get("size"),quantity:data.get("quantity")};
+          if(name()){
+            // Buy the preview the customer approved, never an unnamed jacket.
+            if(shop.dataset.liveNamesReady!=="yes" || !selectedRender?.id || selectedRender.name!==name() || selectedRender.size!==order.size)return;
+            order.preview=selectedRender.id;
+          }
+          location.href=api+"/shop/team-jacket?"+new URLSearchParams(order);
           return;
         }
         if (!addToCart({product:"team-jacket",size:data.get("size"),name:name(),quantity:Number(data.get("quantity")),preview_id:selectedRender?.id || ""})) return;
@@ -276,6 +287,7 @@
       const jacket=document.querySelector('[data-product="team-jacket"]');
       if(config.jacket===true && notice.closest(".sc-catalog")){
         notice.textContent="Black dad hats and standard team jackets are available to order. Personalized jackets and dark grey hats are still previews.";
+        if(config.named_jacket===true)notice.textContent="Black dad hats and team jackets, with or without your name, are available to order. Dark grey hats are still previews.";
       }
       if(jacket){
         const submit=jacket.querySelector('button[type="submit"]');
@@ -284,7 +296,8 @@
         const previewNote=jacket.querySelector("[data-jacket-preview-note]");
         if(config.jacket===true){
           jacket.dataset.liveJacketReady="yes";
-          notice.textContent="Standard jacket available · Personalized lettering is preview-only.";
+          if(config.named_jacket===true)jacket.dataset.liveNamesReady="yes";
+          notice.textContent=config.named_jacket===true ? "Available to order, with or without your name on the back." : "Standard jacket available · Personalized lettering is preview-only.";
           if(submit)submit.hidden=false;
           if(note)note.hidden=false;
           if(previewNote)previewNote.hidden=true;

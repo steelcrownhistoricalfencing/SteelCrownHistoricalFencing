@@ -494,3 +494,25 @@ The server validates the quantity and binds it to its signed checkout form;
 it never trusts the browser's subtotal. The shipping form sends
 `Referrer-Policy: same-origin` so browsers include a correct same-origin POST
 Origin value. All payment and private status pages still use no-referrer.
+
+#### Personalized jackets
+
+Supersedes earlier notes here that say personalized jackets cannot be fulfilled.
+Set `SHOP_LIVE_NAMED_JACKETS=enabled` to sell them. It also needs every standard
+jacket flag, `SHOP_ARTWORK_DIR`, and both original artwork files in that
+directory (upload them at `/owner/artwork` and `/owner/jacket-front`).
+
+- Checkout takes the size and name from a completed preview, which lasts 30
+  minutes, and signs them into the Stripe order. An expired preview is refused,
+  never replaced with an unnamed jacket.
+- Printful does not accept the synchronized product's generated panels in a
+  custom order. `named_jacket.py` therefore orders the catalog variant with six
+  files by URL. Only the back depends on the name. The files are served from
+  unguessable `/jacket-print/` URLs and backs are deleted after 90 days.
+- The worker creates a draft, waits while Printful downloads the files, and
+  confirms only if the MD5 Printful reports for each panel matches our file.
+  Anything else becomes `review_required`.
+- `/owner/jacket-draft` creates an unconfirmed Printful draft for a size and
+  name and compares Printful's files with ours. It cannot confirm an order.
+- If the artwork or layout changes, change `VERSION` in `named_jacket.py`,
+  because Printful caches files by URL.
