@@ -19,6 +19,17 @@ ART = {"files":[{"id":789,"type":"embroidery_front","hash":"a"*32,"status":"ok"}
 HATS = [{"product":"dad-hat","variant":"Black","name":"","quantity":1}]
 
 
+def held_hat(sent):
+    """A hat as Printful returns it in an order: only the options that were sent
+    keep their values, and colors come back in capitals (seen December 2026)."""
+    values={o["id"]:o["value"] for o in sent.get("options",[])}
+    def value(old):
+        new=values.get(old["id"],[] if isinstance(old["value"],list) else old["value"])
+        return [v.upper() for v in new] if isinstance(new,list) else new
+    return {**deepcopy(ART),"options":[{"id":o["id"],"value":value(o)} for o in ART["options"]],
+            "sync_variant_id":sent["sync_variant_id"],"variant_id":6789,"quantity":sent["quantity"],"out_of_stock":False,"discontinued":False}
+
+
 class FakePrintful:
     store="123"
     def __init__(self):
@@ -44,8 +55,7 @@ class FakePrintful:
         if not self.skip_creation:
             self.order={**deepcopy(payload),"id":900,"store":123,"status":"draft","needs_approval":False,
                      "is_sample":False,"not_synced":False,"has_discontinued_items":False,
-                     "items":[{**deepcopy(ART),"sync_variant_id":12345,"variant_id":6789,
-                               "quantity":1,"out_of_stock":False,"discontinued":False}],
+                     "items":[held_hat(x) if "sync_variant_id" in x else x for x in payload["items"]],
                      "costs":deepcopy(self.final_cost)}
         if self.create_timeout:
             raise LookupUnavailable()
@@ -88,6 +98,14 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.worker().process(SID),"submitted_verified")
         self.assertEqual(self.worker().process(SID),"submitted_verified")
         self.assertEqual((self.remote.creates,self.remote.confirms),(1,1))
+
+    def test_lost_thread_colors_are_never_confirmed(self):
+        create=self.remote.create
+        def forgetful(payload):
+            create({**payload,"items":[{k:v for k,v in x.items() if k!="options"} for x in payload["items"]]})
+        self.remote.create=forgetful
+        self.assertEqual(self.worker().process(SID),"review_required")
+        self.assertEqual(self.remote.confirms,0)
 
     def test_missing_creation_never_repeats(self):
         self.remote.create_timeout=True
