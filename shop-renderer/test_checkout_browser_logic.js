@@ -1,6 +1,6 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
-// Optional argument: another copy of live_pilot.py to check.
-const file=fs.readFileSync(process.argv[2]||__dirname+'/live_pilot.py','utf8');
+// Optional argument: another copy of checkout_page.py to check.
+const file=fs.readFileSync(process.argv[2]||__dirname+'/checkout_page.py','utf8');
 const script=file.slice(file.indexOf('(async function(){'),file.indexOf('</script>"""'));
 const TOTAL=3474;
 async function run(validate, confirm, cents=TOTAL, savedAddress={name:'Test Buyer'}) {

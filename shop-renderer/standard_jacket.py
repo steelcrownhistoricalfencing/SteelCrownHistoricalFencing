@@ -8,7 +8,7 @@ publication. Printful returns null hashes for its generated files, so pin all
 six immutable provider IDs, processed status, dimensions, DPI and stitch
 options; preview images are explicitly not manufacturing files.
 """
-from checkout import SIZES, cart_quote, CheckoutError
+from checkout import SIZES
 from production_preflight import ProductionHold
 
 PRODUCT_ID = 513364217
@@ -25,19 +25,6 @@ FILES = {
     "label_inside":(1159638643,375,150),
 }
 
-def jacket_quote(lines):
-    try:
-        q=cart_quote(lines)
-        if (len(q["lines"])==1 and q["lines"][0]["product"]=="team-jacket"
-            and bool(q["lines"][0]["name"])==bool(q["lines"][0]["preview_id"])):
-            return q
-    except CheckoutError:
-        pass
-    raise ProductionHold("Invalid live jacket order.")
-
-def jacket_line(size,quantity,name="",preview_id=""):
-    return {"product":"team-jacket","size":size,"quantity":quantity,"name":name,"preview_id":preview_id}
-
 def match_design(item):
     try:
         files=[f for f in item["files"] if f["type"]!="preview"]
@@ -53,26 +40,16 @@ def match_design(item):
     except (KeyError,TypeError,ValueError):
         return False
 
-def approved_jacket_items(quote,catalog):
+def saved_item(line, saved):
+    """The saved product in this size, if it is in stock and unchanged."""
     try:
-        p=catalog["sync_product"]
-        if p["id"]!=PRODUCT_ID or p["external_id"]!=EXTERNAL_ID:
+        if saved["sync_product"]["id"]!=PRODUCT_ID or saved["sync_product"]["external_id"]!=EXTERNAL_ID:
             raise ValueError()
-        result=[]
-        for line in quote["lines"]:
-            if line["product"]!="team-jacket" or line["name"] or line["preview_id"]:
-                raise ValueError()
-            vid,sid=VARIANTS[line["size"]]
-            matches=[r for r in catalog["sync_variants"] if r["id"]==sid]
-            if len(matches)!=1:raise ValueError()
-            x=matches[0]
-            if (x["variant_id"]!=vid or x["synced"] is not True or x["is_ignored"] is not False
-                or x["availability_status"]!="active" or x["retail_price"]!="69.00" or not match_design(x)):
-                raise ValueError()
-            result.append({"sync_variant_id":sid,"quantity":line["quantity"]})
-        return result
+        vid,sid=VARIANTS[line["variant"]]
+        row,=[r for r in saved["sync_variants"] if r["id"]==sid]
+        if (row["variant_id"]!=vid or row["synced"] is not True or row["is_ignored"] is not False
+            or row["availability_status"]!="active" or row["retail_price"]!="69.00" or not match_design(row)):
+            raise ValueError()
+        return {"sync_variant_id":sid,"quantity":line["quantity"]}
     except (KeyError,TypeError,ValueError):
         raise ProductionHold("Standard jacket stock or artwork changed.") from None
-
-def is_jacket(lines):
-    return isinstance(lines,list) and bool(lines) and isinstance(lines[0],dict) and lines[0].get("product")=="team-jacket"

@@ -43,7 +43,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertIn("Missing or invalid", b)
         self.assertIn("None configured", b)
         self.assertIn("Off", b)
-        self.assertIn("sandbox-only", b)
+        self.assertIn("No switch can be changed here", b)
         for value in self.env.values():
             self.assertNotIn(value, b)
         self.assertFalse(self.checkout.stripe.mock_calls)

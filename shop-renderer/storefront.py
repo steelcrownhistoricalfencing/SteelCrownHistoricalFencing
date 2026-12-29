@@ -4,7 +4,7 @@ These pages are served by this service on the shop subdomain and match the
 website's dark theme. They use no scripts, cookies or third-party styles; only
 the payment page adds Stripe's.
 """
-from named_jacket import PRINT_ORIGIN as ORIGIN  # noqa: F401  the public shop address
+from named_jacket import PRINT_ORIGIN as ORIGIN  # noqa: F401
 from owner_review import esc
 
 SITE = "https://steelcrownhistoricalfencing.com"
@@ -12,9 +12,6 @@ SHOP = SITE + "/shop/"
 POLICIES = SHOP + "policies/"
 CONTACT = "steelcrownhistoricalfencing@gmail.com"
 CONTACT_LINK = f'<a href="mailto:{CONTACT}">{CONTACT}</a>'
-PHOTOS = {"team-jacket": SITE + "/assets/shop/team-jacket-front-hd.webp",
-          "dad-hat": SITE + "/assets/shop/dad-hat-black-left-front.webp"}
-PRICES = {"team-jacket": 6900, "dad-hat": 2700}
 STEPS = ("Delivery", "Payment", "Done")
 
 STYLE = """
@@ -26,7 +23,7 @@ h1{font-size:clamp(1.7rem,6vw,2.3rem);letter-spacing:-.03em;line-height:1.15;mar
 .steps{list-style:none;display:flex;gap:8px;padding:0;margin:0 0 24px;font-size:.85rem;color:#a5a3ad}.steps li{flex:1;border-top:3px solid #33343d;padding-top:8px}
 .steps .now{border-color:#b9475c;color:#fff;font-weight:700}.steps .past{border-color:#7b3040}
 .card{background:#191a20;border:1px solid #2c2d36;border-radius:12px;padding:20px;margin:0 0 16px}.card p:last-child{margin-bottom:0}
-.item{display:flex;gap:16px;align-items:flex-start}.item img{width:112px;height:112px;object-fit:cover;border-radius:8px;background:#fff;flex-shrink:0}
+.item{display:flex;gap:16px;align-items:flex-start}.item+*{margin-top:16px;border-top:1px solid #2c2d36;padding-top:16px}.item img{width:112px;height:112px;object-fit:cover;border-radius:8px;background:#fff;flex-shrink:0}
 .item p{margin:0 0 4px;color:#b9b7c1;font-size:.93rem}.item h2{margin-bottom:4px}.name{color:#fff;font-size:1.05rem;letter-spacing:.04em}
 label{display:block;font-weight:600;font-size:.9rem;margin:0 0 6px}.field{margin:0 0 16px}.optional{color:#a5a3ad;font-weight:400}
 input,select{width:100%;font:inherit;font-size:1rem;color:#fff;background:#101116;border:1px solid #4a4b57;border-radius:8px;padding:12px;min-height:48px}
@@ -51,13 +48,12 @@ def page(title, body, *, step=None):
             f'<a href="{POLICIES}">Shipping, returns and privacy</a><br>Need help? {CONTACT_LINK}</footer></main></body></html>')
 
 
-def item_card(line, *, photo=None, extra=""):
-    """What the customer is buying, with their own preview photo when there is one."""
-    jacket = line["product"] == "team-jacket"
-    title = "Steel Crown Team Jacket" if jacket else "Steel Crown Dad Hat"
-    details = f'Size {line["size"]}' if jacket else "Black · One size, adjustable"
-    name = line.get("name") or ""
-    return (f'<section class="card item"><img src="{esc(photo or PHOTOS[line["product"]])}" alt="{esc(title)}" width="112" height="112" referrerpolicy="no-referrer"><div>'
-            f'<h2>{esc(title)}</h2><p>{esc(details)} · Quantity {line["quantity"]}</p>'
-            + (f'<p>Name on the back: <strong class="name">{esc(name)}</strong></p>' if name else "<p>No name on the back</p>" if jacket else "")
-            + f'<p>${PRICES[line["product"]] * line["quantity"] / 100:.2f}</p>{extra}</div></section>')
+def items_card(cards, *, footer=""):
+    """What the customer is buying. `cards` come from LiveCatalog.card()."""
+    rows = "".join(
+        f'<div class="item"><img src="{esc(c["photo"])}" alt="" width="112" height="112" referrerpolicy="no-referrer"><div>'
+        f'<h2>{esc(c["title"])}</h2><p>{esc(c["details"])} · Quantity {c["quantity"]}</p>'
+        + (f'<p>Name on the back: <strong class="name">{esc(c["name"])}</strong></p>' if c["name"]
+           else "<p>No name on the back</p>" if c["names"] else "")
+        + f'<p>${c["amount"] / 100:,.2f}</p></div></div>' for c in cards)
+    return f'<section class="card">{rows}{footer}</section>'

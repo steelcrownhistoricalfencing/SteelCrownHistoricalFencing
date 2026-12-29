@@ -14,6 +14,7 @@ hide:
 
 - We ship within the United States.
 - Everything is made to order. Orders usually arrive in 1 to 2 weeks, or a little longer in Alaska and Hawaii. This is an estimate, not a guarantee.
+- Different items in one order may ship separately and arrive on different days.
 - You'll see the exact shipping cost and sales tax before you pay.
 - After you pay, you get a private order page. Save it: your tracking link appears there when your order ships.
 

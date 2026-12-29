@@ -8,7 +8,9 @@ from draft_ledger import DraftLedger
 from order_mail import RETRY, TRACK_EVERY, TRACK_FOR, OrderMail
 from production_preflight import ProductionHold
 from production_queue import ProductionQueue
-from public_hats import CONTACT, PublicHats, PublicSlots
+from live_catalog import LiveCatalog
+from public_shop import PublicSlots, status_token
+from storefront import CONTACT
 
 SID = "cs_live_" + "A" * 24
 REF = "sc-" + digest("live:" + SID)[:24]
@@ -19,8 +21,9 @@ class MailTests(TestCase):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.now, self.out, self.broken = 1_700_000_000, [], None
         self.env = {"SHOP_MAIL_USER": "shop@example.com", "SHOP_MAIL_PASSWORD": "app password"}
-        self.details = {"email": "buyer@example.com", "total": 8330, "jacket": True, "lines": [
-            {"product": "team-jacket", "size": "L", "quantity": 1, "name": "O’BRIEN", "preview_id": "p" * 32}]}
+        self.details = {"email": "buyer@example.com", "total": 11330, "lines": [
+            {"product": "team-jacket", "variant": "L", "quantity": 1, "name": "O’BRIEN"},
+            {"product": "dad-hat", "variant": "Black", "quantity": 2, "name": ""}]}
         self.order = {"external_id": REF, "status": "pending", "shipments": []}
         ledger = DraftLedger(temp.name)
         self.reader = NS(secret=b"k" * 32, mail_details=lambda sid: self.details)
@@ -33,7 +36,7 @@ class MailTests(TestCase):
             if self.broken:
                 raise self.broken
             self.out.append(message)
-        return OrderMail(self.env, ledger, self.reader, NS(lookup=lambda ref: self.order), send=send, clock=lambda: self.now)
+        return OrderMail(self.env, ledger, self.reader, NS(lookup=lambda ref: self.order), LiveCatalog({}), send=send, clock=lambda: self.now)
 
     def state(self, state):
         with self.queue.ledger.transaction() as db:
@@ -52,9 +55,9 @@ class MailTests(TestCase):
         self.state("submitted_verified")
         customer, owner = self.drain()
         self.assertEqual((customer[0], owner[0]), ("buyer@example.com", CONTACT))
-        self.assertIn('size L, "O’BRIEN" on the back', customer[2])
-        self.assertIn("$83.30", customer[2])
-        self.assertIn("/shop/jacket-order?token=" + PublicHats.status_token(b"k" * 32, "a" * 32), customer[2])
+        self.assertIn('1 x Steel Crown Team Jacket, Size L, "O’BRIEN" on the back\n2 x Steel Crown Dad Hat, Black · One size, adjustable\n', customer[2])
+        self.assertIn("$113.30", customer[2])
+        self.assertIn("/shop/order?token=" + status_token(b"k" * 32, "a" * 32), customer[2])
         self.assertNotIn("buyer@example.com", owner[2])
         self.assertNotIn("token=", owner[2])
         self.assertIn(REF, owner[2])
@@ -121,6 +124,6 @@ class MailTests(TestCase):
         reader = object.__new__(ProductionStripeReader)
         reader.env = {"SHOP_LIVE_PAYMENT_VERIFICATION": "enabled"}
         session = {"id": SID, "livemode": True, "payment_status": "unpaid",
-                   "metadata": {"sc_live_mode": "steel_crown_live_hat_v1", "sc_live_lines": "[]"}}
+                   "metadata": {"sc_live_mode": "steel_crown_live_v2", "sc_live_lines": "[]"}}
         reader.client = NS(v1=NS(checkout=NS(sessions=NS(retrieve=lambda sid: NS(to_dict=lambda: session)))))
         reader.mail_details(SID)

@@ -1,10 +1,9 @@
 /* Product pages: photos, jacket previews and ordering. Needs cart.js. */
 (() => {
   "use strict";
-  const api="https://shop.steelcrownhistoricalfencing.com";
   const validName=/^\p{L}[\p{L}\p{M} .’'\-]*$/u;
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-  const {money,onSale}=window.SteelCrownCart;
+  const {api,add,money,products}=window.SteelCrownCart;
 
   function initGallery(shop) {
     const gallery=shop.querySelector(".sc-shop-gallery-options"), photo=shop.querySelector("[data-main-photo]"), dialog=shop.querySelector("[data-photo-dialog]");
@@ -25,22 +24,35 @@
     return {gallery,photo,select};
   }
 
-  function initHat(shop) {
-    const form=shop.querySelector("form"), quantity=form.elements.quantity, status=shop.querySelector("[data-order-status]");
-    const total=()=>{ shop.querySelector("[data-subtotal]").textContent=money(shop.dataset.priceCents*quantity.value); };
-    quantity.addEventListener("change",()=>{ total(); status.textContent=""; });
-    form.addEventListener("submit",event=>{
-      event.preventDefault();
-      try { window.SteelCrownCart.add(Number(quantity.value)); status.textContent="Added to your cart."; shop.querySelector("[data-view-cart]").hidden=false; }
-      catch (e) { status.textContent=e.message; }
-    });
-    total();
-    onSale().then(sale=>{ for (const part of shop.querySelectorAll("[data-buying]")) part.hidden=!sale.hats; showNotice(shop,sale.hats,"Hats are coming soon."); });
+  function addToCart(shop,line) {
+    const status=shop.querySelector("[data-order-status]");
+    try { add(line); status.textContent="Added to your cart."; shop.querySelector("[data-view-cart]").hidden=false; }
+    catch (e) { status.textContent=e.message; }
   }
 
+  // Any product that isn't personalized. Options are radio buttons named
+  // "variant"; a product with one option names it in data-variant instead.
+  function initFixed(shop) {
+    const form=shop.querySelector("form"), quantity=form.elements.quantity;
+    const total=()=>{ shop.querySelector("[data-subtotal]").textContent=money(shop.dataset.priceCents*quantity.value); };
+    quantity.addEventListener("change",()=>{ total(); shop.querySelector("[data-order-status]").textContent=""; });
+    form.addEventListener("submit",event=>{
+      event.preventDefault();
+      const variant=form.querySelector("[name=variant]:checked")?.value || shop.dataset.variant;
+      if (variant) addToCart(shop,{product:shop.dataset.product,variant,name:"",quantity:Number(quantity.value),approval:"",photo:""});
+    });
+    total();
+    products().then(all=>{
+      const open=all[shop.dataset.product]?.on_sale===true;
+      for (const part of shop.querySelectorAll("[data-buying]")) part.hidden=!open;
+      showNotice(shop,open);
+    });
+  }
+
+  // The page itself says "coming soon", so it is right even without this script.
   function showNotice(shop,open,text) {
     const notice=shop.querySelector("[data-shop-notice]");
-    notice.hidden=open; notice.textContent=text;
+    notice.hidden=open; if (text) notice.textContent=text;
   }
 
   function initJacket(shop,{gallery,photo,select}) {
@@ -53,7 +65,8 @@
     const size=()=>form.querySelector("[name=size]:checked")?.value || "";
     const letters=()=>Array.from(name()).length;
     const valid=()=>!name() || (letters()<=18 && validName.test(name()));
-    const matches=()=>preview && preview.size===size() && preview.name===name();
+    // Printful's photos are the same for every size, so a preview covers them all.
+    const matches=()=>preview && preview.name===name();
 
     function refresh(message) {
       input.setCustomValidity(valid() ? "" : "Use up to 18 letters, spaces, hyphens, periods or apostrophes.");
@@ -63,11 +76,11 @@
       render.textContent=name() ? "See your name on the jacket" : "Preview without a name";
       render.disabled=busy || !connected || !size() || !valid() || (!!name() && !sizes.includes(size()));
       order.disabled=busy || !size() || !valid() || (!!name() && !(sale.names && matches()));
-      order.textContent=name() ? "Order with this name" : "Order without a name";
+      order.textContent=name() ? "Add to cart with this name" : "Add to cart without a name";
       note.textContent=!size() ? "Choose your size to continue."
         : !name() ? "Shipping and sales tax are added before you pay."
         : !sale.names ? "Names aren't available to order yet. Clear the name to order a plain jacket."
-        : !matches() ? "Preview your name above before you order."
+        : !matches() ? "Preview your name above before you add it."
         : "Check the spelling. Jackets with a name can't be returned.";
       if (message!==undefined) status.textContent=message;
       else if (!busy && !matches()) status.textContent=!connected ? "Previews aren't available right now. Refresh the page to try again."
@@ -117,34 +130,35 @@
         if (!current()) return;
         if (job.status!=="completed") throw new Error("Your preview isn't ready. Please try again.");
         showPhotos(job.images,!!chosen.name);
-        preview={...chosen,id:job.id};
+        preview={name:chosen.name,approval:job.approval || "",photo:photo.src};
         message=chosen.name ? "Your preview is ready. Check the spelling." : "Your preview is ready.";
         if (window.innerWidth<=760) photo.scrollIntoView({block:"center",behavior:"smooth"});
       } catch (e) { message=e.message || "The preview couldn't be made. Please try again."; }
       finally { if (current()) { busy=false; refresh(message); } }
     });
-    function changed() {
+    function reset() {
       revision++;
       if (preview || busy) { gallery.innerHTML=originalGallery; select(gallery.querySelector("button")); caption.textContent=originalCaption; }
-      preview=null; busy=false; refresh();
+      preview=null; busy=false;
     }
-    input.addEventListener("input",changed);
-    for (const radio of form.querySelectorAll("[name=size]")) radio.addEventListener("change",changed);
-    form.elements.quantity.addEventListener("change",()=>refresh(status.textContent));
+    const clearAdded=()=>{ find("[data-order-status]").textContent=""; };
+    input.addEventListener("input",()=>{ reset(); clearAdded(); refresh(); });
+    for (const radio of form.querySelectorAll("[name=size]")) radio.addEventListener("change",()=>{ if (busy) reset(); clearAdded(); refresh(); });
+    form.elements.quantity.addEventListener("change",()=>{ clearAdded(); refresh(status.textContent); });
     form.addEventListener("submit",event=>{
       event.preventDefault();
-      if (order.disabled || !sale.jackets || !form.reportValidity()) return;
-      const query={size:size(),quantity:form.elements.quantity.value};
-      // Buy exactly the preview the customer approved, never an unnamed jacket.
-      if (name()) query.preview=preview.id;
-      location.href=api+"/shop/team-jacket?"+new URLSearchParams(query);
+      if (order.disabled || !sale.on_sale || !form.reportValidity()) return;
+      // Add exactly the name the customer previewed, never an unnamed jacket.
+      if (name() && !(matches() && preview.approval)) return refresh("Please preview your name again.");
+      addToCart(shop,{product:"team-jacket",variant:size(),name:name(),quantity:Number(form.elements.quantity.value),
+        approval:name() ? preview.approval : "",photo:name() ? preview.photo : ""});
     });
     shop.querySelector("[data-size-guide-link]").addEventListener("click",()=>{ document.getElementById("jacket-size-guide").open=true; });
     form.inert=false; status.textContent="Getting previews ready…";
-    onSale().then(result=>{
-      sale=result;
-      for (const part of shop.querySelectorAll("[data-buying]")) part.hidden=!sale.jackets;
-      showNotice(shop,sale.jackets,"Jackets are coming soon. You can try your name on one now.");
+    products().then(all=>{
+      sale=all["team-jacket"] || {};
+      for (const part of shop.querySelectorAll("[data-buying]")) part.hidden=!sale.on_sale;
+      showNotice(shop,sale.on_sale===true);
       refresh(status.textContent);
     });
     request("/api/config").then(c=>{ connected=c.connected===true; sizes=Array.isArray(c.personalized_sizes) ? c.personalized_sizes : []; }).catch(()=>{}).then(()=>refresh());
@@ -154,12 +168,13 @@
     for (const shop of document.querySelectorAll("[data-sc-shop]:not([data-initialized])")) {
       shop.dataset.initialized="true";
       const photos=initGallery(shop);
-      if (shop.dataset.product==="team-jacket") initJacket(shop,photos); else initHat(shop);
+      if (shop.dataset.product==="team-jacket") initJacket(shop,photos); else initFixed(shop);
     }
     const catalog=document.querySelector(".sc-catalog");
-    if (catalog) onSale().then(sale=>showNotice(catalog,sale.hats && sale.jackets,
-      sale.hats ? "Hats are available now. Jackets are coming soon." : sale.jackets ? "Jackets are available now. Hats are coming soon."
-        : "Our store is opening soon. Have a look around."));
+    if (catalog) products().then(all=>{
+      const list=Object.values(all), open=list.filter(p=>p.on_sale), later=list.filter(p=>!p.on_sale);
+      showNotice(catalog,open.length>0 && !later.length,open.length ? "Coming soon: "+later.map(p=>p.title).join(", ")+"." : "");
+    });
   }
   if (typeof document$!=="undefined" && typeof document$.subscribe==="function") document$.subscribe(init);
   else if (document.readyState==="loading") document.addEventListener("DOMContentLoaded",init,{once:true});
