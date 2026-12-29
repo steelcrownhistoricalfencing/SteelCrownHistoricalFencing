@@ -432,3 +432,7 @@
 .md-typeset .sc-shipping-option .sc-cart-summary-row {border:0;padding:.25rem 0}
 
 .md-typeset a.sc-live-buy-button {display:block;text-align:center;text-decoration:none;color:#fff;}
+
+/* The site's heading bar does not belong inside product and cart layouts. */
+.md-typeset .sc-shop h2 { border:0; padding:0; }
+.md-typeset .sc-shop h2::before { display:none; }

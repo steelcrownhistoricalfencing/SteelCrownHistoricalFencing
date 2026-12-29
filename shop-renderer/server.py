@@ -26,6 +26,7 @@ from production_runtime import ProductionRuntime
 from live_pilot import LivePilot, PATH as LIVE_PILOT_PATH
 from named_jacket import ROUTE as PRINT_ROUTE
 from jacket_draft import JacketDraft, PATH as JACKET_DRAFT_PATH
+from storefront import ORIGIN as SHOP_ORIGIN, SHOP
 from public_hats import PublicHats, CHECKOUT_PATH, STATUS_PATH, CONFIG_PATH, JACKET_PATH, JACKET_STATUS
 
 LOG = logging.getLogger("gunicorn.error")
@@ -504,6 +505,13 @@ class Renderer:
                 return job["design"]
             return None
 
+    def preview_photo(self,key):
+        """The back photo from a customer's finished preview, or None."""
+        with self.lock:
+            images = self.jobs.get(key, {}).get("images") or []
+        backs = [i["url"] for i in images if "back" in i["label"].lower()]
+        return next((i["url"] for i in images if i["url"] in backs and "men" in i["label"].lower()), backs[0] if backs else None)
+
     def approved_preview(self,size,name,key):
         with self.lock:
             self.clean()
@@ -519,13 +527,23 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
     renderer.panels = lambda: production.art.shared_urls() if getattr(production,"art",None) else None
     pilot = LivePilot(owner, production, shipping)
     jacket_draft = JacketDraft(owner, production)
-    public_hats = PublicHats(production, shipping, previews=getattr(renderer,"preview_design",None))
+    public_hats = PublicHats(production, shipping, previews=getattr(renderer,"preview_design",None),
+                             photos=getattr(renderer,"preview_photo",None))
     checkout.automatic_review = owner.auto_process
     def application(environ, start_response):
         origin = environ.get("HTTP_ORIGIN")
         method = environ["REQUEST_METHOD"]
         path = environ.get("PATH_INFO","")
+        if method in {"GET", "HEAD"} and path in {"/", "/shop", "/shop/"}:
+            start_response("302 Found",[("Location",SHOP),("Content-Length","0")])
+            return [b""]
         if path in {CHECKOUT_PATH, STATUS_PATH, JACKET_PATH, JACKET_STATUS}:
+            if method == "GET" and environ.get("HTTP_HOST","").endswith(".onrender.com"):
+                # One public address, so the browser accepts the form it submits.
+                query = environ.get("QUERY_STRING","")
+                start_response("302 Found",[("Location",SHOP_ORIGIN+path+("?"+query if query else "")),
+                    ("Cache-Control","no-store"),("Referrer-Policy","no-referrer"),("Content-Length","0")])
+                return [b""]
             return public_hats.handle(environ,start_response)
         if path == LIVE_PILOT_PATH:
             return pilot.handle(environ, start_response)

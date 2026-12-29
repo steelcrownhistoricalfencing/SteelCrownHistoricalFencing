@@ -13,11 +13,12 @@ from urllib.parse import parse_qs, urlsplit
 
 from checkout import CheckoutError, PREVIEW, digest
 from live_pilot import FIELDS, payment_page
-from owner_review import ORIGIN, document, esc
+from owner_review import esc
 from production_checkout import ProductionCheckout
 from production_orders import LIVE_SESSION
 from shipping import STATES, full_destination
 from named_jacket import FLAG as NAMED_FLAG
+from storefront import CONTACT, CONTACT_LINK, ORIGIN, POLICIES, SHOP, SITE, item_card, page
 from standard_jacket import VARIANTS, jacket_line
 
 SELL_JACKETS = "SHOP_LIVE_SELL_JACKETS"
@@ -26,8 +27,6 @@ JACKET_PATH = "/shop/team-jacket"
 JACKET_STATUS = "/shop/jacket-order"
 STATUS_PATH = "/shop/hat-order"
 CONFIG_PATH = "/api/live-hats/config"
-SHOP = "https://steelcrownhistoricalfencing.com/shop/"
-CONTACT = "steelcrownhistoricalfencing@gmail.com"
 FORM_RE = re.compile(r"([0-9a-f]{32})\.([0-9]{1,12})\.([1-5])\.([0-9a-f]{64})")
 STATUS_RE = re.compile(r"([0-9a-f]{32})\.([0-9a-f]{64})")
 HOURLY_MAX = 12
@@ -79,9 +78,8 @@ class PublicSlots:
             return (queued[0] if queued else "awaiting_payment"),row[0]
 
 
-def shell(title,body):
-    return document(title,'<p class="brand">STEEL CROWN</p><h1>'+esc(title)+'</h1>'+body+
-                    f'<nav><a href="{SHOP}">Return to shop</a></nav>')
+def shell(title,body,**kwargs):
+    return page(title,body,**kwargs)
 
 
 def split_jacket(key):
@@ -91,38 +89,44 @@ def split_jacket(key):
     return size,preview,name
 
 
-def order_form(token, quantity, key=None):
-    size,_,lettering=split_jacket(key) if key else (None,"","")
-    def field(name,label,autocomplete,maxlen=160,kind="text",required=True):
-        return (f'<p><label for="{name}">{label}</label><br><input id="{name}" name="{name}" '
-                f'type="{kind}" autocomplete="{autocomplete}" maxlength="{maxlen}" '
-                f'{"required" if required else ""} style="font:inherit;width:100%;padding:10px"></p>')
+def order_line(quantity, key=None):
+    """The signed selection as an order line."""
+    if not key:
+        return {"product":"dad-hat","quantity":quantity,"color":"Black"}
+    size,preview,lettering=split_jacket(key)
+    return jacket_line(size,quantity,lettering,preview)
+
+
+def order_form(token, quantity, key=None, photo=None):
+    line=order_line(quantity,key)
+    def field(name,label,autocomplete,maxlen=160,kind="text",required=True,extra=""):
+        return (f'<div class="field"><label for="{name}">{label}{"" if required else " <span class=optional>(optional)</span>"}</label>'
+                f'<input id="{name}" name="{name}" type="{kind}" autocomplete="{autocomplete}" maxlength="{maxlen}" {extra} {"required" if required else ""}></div>')
     states="".join(f'<option>{s}</option>' for s in sorted(STATES))
-    title="Steel Crown Team Jacket" if size else "Black dad hat"
-    label=f"{title} · {size}" if size else title
-    path=JACKET_PATH if size else CHECKOUT_PATH
-    selector=f"Jacket:{key}" if size else "Black"
-    price=69 if size else 27
-    desc=(f"Name on the back: {lettering}. It will be printed exactly as shown, so check the spelling." if lettering else "Standard jacket, no personalized lettering.") if size else "Embroidered crown, adjustable fit."
-    return shell("Order your Steel Crown jacket" if size else "Order your Steel Crown hat",
-        f'<article><h2>{quantity} × {esc(label)} · ${quantity*price:.2f}</h2><p>{esc(desc)} '
-        'US delivery only. Shipping and applicable sales tax are added before payment.</p>'
-        f'<p><a href="{SHOP}{"team-jacket/" if size else "cart/"}">Edit your selection</a></p></article>'
-        f'<article><form method="post" action="{path}">'
+    path=JACKET_PATH if key else CHECKOUT_PATH
+    selector=f"Jacket:{key}" if key else "Black"
+    warning=('<p><strong>Check the spelling.</strong> It is printed exactly as shown, and named jackets can\'t be returned.</p>' if line.get("name") else "")
+    edit=f'<p><a href="{SHOP}{"team-jacket/" if key else "cart/"}">Change</a></p>'
+    return shell("Where should we send it?",
+        item_card(line,photo=photo,extra=warning+edit)
+        +f'<form class="card" method="post" action="{path}">'
         f'<input type="hidden" name="csrf" value="{esc(token)}"><input type="hidden" name="color" value="{esc(selector)}"><input type="hidden" name="quantity" value="{quantity}">'
-        +field("name","Recipient name","shipping name")+field("email","Receipt email","email",254,"email")
-        +field("line1","Street address","shipping address-line1")+field("line2","Apartment or suite (optional)","shipping address-line2",required=False)
+        +field("name","Full name","shipping name")
+        +field("email","Email","email",254,"email")
+        +field("line1","Street address","shipping address-line1")
+        +field("line2","Apartment or suite","shipping address-line2",required=False)
         +field("city","City","shipping address-level2",80)
-        +f'<p><label for="state">State</label><br><select required id="state" name="state"><option value="">Select state</option>{states}</select></p>'
-        +field("postal_code","ZIP code","shipping postal-code",10)
-        +f'<p>Our products are made to order. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> for problems with an order, cancellation or return questions. '
-        'We use your email only for your receipt and messages about this order. Payment details are processed by Stripe; your name and shipping address are shared with Printful for delivery. '
-        'Review the final total before paying.</p><button class="primary">Continue to secure payment</button></form></article>')
+        +f'<div class="row"><div class="field"><label for="state">State</label><select required id="state" name="state" autocomplete="shipping address-level1"><option value="">Choose</option>{states}</select></div>'
+        +field("postal_code","ZIP code","shipping postal-code",10,extra='inputmode="numeric" pattern="[0-9]{5}(-[0-9]{4})?" title="Five digits, like 28202"')
+        +'</div><button class="button">Continue to payment</button>'
+        '<p class="small">We ship within the United States. You\'ll see shipping, sales tax and the final total before you pay. '
+        f'Your card details go straight to Stripe. <a href="{POLICIES}">Shipping, returns and privacy</a></p></form>',step=0)
 
 
 class PublicHats:
-    def __init__(self,runtime,shipping,*,clock=time.time,producer=ProductionCheckout,previews=None):
+    def __init__(self,runtime,shipping,*,clock=time.time,producer=ProductionCheckout,previews=None,photos=None):
         self.previews=previews
+        self.photos=photos or (lambda key:None)
         self.runtime,self.shipping,self.clock,self.producer=runtime,shipping,clock,producer
 
     def _open(self):
@@ -176,6 +180,12 @@ class PublicHats:
     def status_token(secret,nonce):
         return nonce+"."+signature(secret,"public-status:"+nonce)
 
+    def _payment(self,result,line,nonce,status_path):
+        photo=self.photos(line["preview_id"]) if line.get("preview_id") else None
+        self_note='<p class="small">Please keep this page open until your payment finishes.</p>'
+        return payment_page(result,self.runtime.env["STRIPE_LIVE_PUBLISHABLE_KEY"],nonce,return_path=status_path,
+            frame=lambda form:shell("Review and pay",item_card(line,photo=photo)+form+self_note,step=1))
+
     def _status_page(self,queue,token,jacket=False,*,resume=False,nonce=None):
         m=STATUS_RE.fullmatch(token)
         if not m or not hmac.compare_digest(token,self.status_token(queue.reader.secret,m[1])):
@@ -197,61 +207,78 @@ class PublicHats:
         can_resume=(state=="open_unpaid" and result is not None and
                     (self.jacket_ready() if jacket else self.ready()))
         if resume and can_resume:
-            return payment_page(result,self.runtime.env["STRIPE_LIVE_PUBLISHABLE_KEY"],nonce,
-                                public=True,return_path=status_path),True
-        labels={"reserved":"Checkout was not completed. Contact us before starting another order.",
-                "awaiting_payment":"Payment status is unavailable. Please check again.",
-                "open_unpaid":"Stripe has not received a completed payment for this checkout.",
-                "expired":"This checkout expired without a completed payment.",
-                "payment_pending":"Stripe is still processing your payment. Do not pay again.",
-                "status_unavailable":"We could not verify payment with Stripe. Do not pay again yet.",
-                "queued":"Payment notification received. We are verifying your order.",
-                "processing":"Your order is being verified for production.",
-                "submitted_verified":"Your order has been submitted to Printful for fulfillment.",
-                "review_required":"Your order needs review. Please contact us.",
-                "reconcile_required":"Your order needs review. Please contact us."}
-        extra=""
-        if can_resume:
-            extra+=f'<p><a class="primary" href="{esc(status_path)}&amp;resume=1">Resume secure payment</a></p><p>This reopens the same checkout, not a second order.</p>'
-        elif state=="expired":
-            extra+="<p>No completed payment is recorded for this checkout. You can return to the shop to start a new order.</p>"
-        elif state in {"status_unavailable","payment_pending","awaiting_payment","queued","processing"}:
-            extra+=f'<p><a href="{esc(status_path)}">Refresh status</a></p>'
-        if state=="submitted_verified" and sid:
+            return self._payment(result,result["lines"][0],nonce,status_path),True
+        refresh=f'<p><a class="button" href="{esc(status_path)}">Check again</a></p>'
+        help_line=f"<p>Questions? Email {CONTACT_LINK}.</p>"
+        unpaid={"reserved":("Checkout wasn't completed","Please email us before starting another order."),
+                "awaiting_payment":("We're checking your payment","This can take a moment. Please don't pay again yet."),
+                "open_unpaid":("Your order isn't paid yet","You haven't been charged."),
+                "expired":("This checkout expired","It expired without a completed payment, so you haven't been charged. You can start again from the shop."),
+                "payment_pending":("Your payment is processing","Your bank is still working on it. Do not pay again."),
+                "status_unavailable":("We couldn't check your payment","We could not reach Stripe. Do not pay again yet. Check again in a minute.")}
+        if state in unpaid:
+            title,text=unpaid[state]
+            action=(f'<p><a class="button" href="{esc(status_path)}&amp;resume=1">Resume secure payment</a></p>' if can_resume
+                    else refresh if state in {"awaiting_payment","payment_pending","status_unavailable"} else "")
+            return shell(title,f'<div class="card"><p>{text}</p>{action}{help_line}</div>',step=1),False
+        # From here the customer has paid.
+        items,tracking="",[]
+        try:
+            details=queue.reader.mail_details(sid)
+            items="".join(item_card(line) for line in details["lines"])
+            items+=f'<div class="card paid"><span>Total paid, with shipping and tax</span><strong>${details["total"]/100:.2f}</strong></div>'
+        except Exception:
+            pass  # The order is safe; only the summary is missing.
+        shipping_text="Your order page will show a tracking link as soon as it ships."
+        if state=="submitted_verified":
             try:
                 ref="sc-"+digest("live:"+sid)[:24]
                 order=queue.worker.provider.lookup(ref)
                 if order and order.get("external_id")==ref and str(order.get("store"))==queue.worker.provider.store:
                     for shipment in order.get("shipments",[])[:5]:
-                        url=shipment.get("tracking_url","")
+                        url=shipment.get("tracking_url") or ""
                         parsed=urlsplit(url)
                         if parsed.scheme=="https" and parsed.hostname and not parsed.username and not parsed.password:
-                            extra+=f'<p><a href="{esc(url)}" rel="noreferrer noopener">Track shipment</a></p>'
-                    if not extra:
-                        extra="<p>Tracking will appear here once Printful provides it.</p>"
+                            tracking.append(f'<p><a class="button" href="{esc(url)}" rel="noreferrer noopener">Track your package</a></p>')
             except Exception:
-                extra="<p>Tracking is not available yet. Please check again later.</p>"
-        if not jacket and state in {"submitted_verified","queued","processing","review_required","reconcile_required"}:
-            extra+=f'<p><a href="{SHOP}?clear_live_cart=1">Return to shop and clear your cart</a></p>'
-        return shell("Order status",f'<article><h2>{esc(labels.get(state,"Your order needs review."))}</h2>{extra}'
-                     f'<p>Bookmark this page to check fulfillment and tracking. Contact <a href="mailto:{CONTACT}">{CONTACT}</a> for help.</p></article>'),False
+                shipping_text="Tracking isn't available right now. Please check again later."
+        mail=getattr(self.runtime,"mail",None)
+        if mail is not None and mail.enabled():
+            shipping_text+=" We'll email it to you too."
+        if tracking:
+            title,text="Your order is on its way","It can take a day before the carrier shows any updates."
+        elif state=="submitted_verified":
+            title,text="Thank you for your order","It's paid and has gone to production. Orders usually arrive in 1 to 2 weeks, or a little longer in Alaska and Hawaii. "+shipping_text
+        elif state in {"queued","processing"}:
+            title,text="Thank you for your order","Your payment went through, and we're sending your order to production now. You don't need to do anything else. "+shipping_text
+        else:
+            title,text="Thank you for your order","Your payment went through, but we need to check something before it's made. Please don't order again. Email us if you haven't heard from us within two days."
+        clear="" if jacket else "?clear_live_cart=1"
+        return shell(title,f'<div class="card"><p>{esc(text)}</p>{"".join(tracking)}<p>Save this page to check on your order at any time.</p></div>{items}'
+                     f'<p><a class="button" href="{SHOP}{clear}">Keep shopping</a></p>',step=2),False
 
     def handle(self,environ,start_response):
-        nonce=secrets.token_urlsafe(24);payment=False;form_page=False
+        nonce=secrets.token_urlsafe(24);payment=False;form_page=False;photo_host=""
         def respond(code,body):
             data=body.encode()
-            csp="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+            csp=f"default-src 'none'; img-src {SITE}{photo_host}; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
             if payment:
+                csp=csp.replace("img-src ","img-src data: https://*.stripe.com https://*.link.com ",1)
                 csp+= (f"; script-src 'nonce-{nonce}' https://js.stripe.com https://*.stripe.com;"
                        " frame-src https://js.stripe.com https://*.stripe.com https://*.link.com;"
                        " connect-src https://*.stripe.com https://*.link.com https://*.stripe.network;"
-                       " img-src data: https://*.stripe.com https://*.link.com; font-src https://*.stripe.com https://*.link.com")
+                       " font-src https://*.stripe.com https://*.link.com")
             phrases={200:"OK",400:"Bad Request",403:"Forbidden",404:"Not Found",409:"Conflict",429:"Too Many Requests",503:"Service Unavailable"}
             start_response(f"{code} {phrases.get(code,'Error')}",[("Content-Type","text/html; charset=utf-8"),
                 ("Content-Length",str(len(data))),("Cache-Control","no-store, private"),("X-Content-Type-Options","nosniff"),
                 ("Referrer-Policy","same-origin" if form_page else "no-referrer"),("X-Robots-Tag","noindex, nofollow"),("X-Frame-Options","DENY"),
                 ("Content-Security-Policy",csp)])
             return [data]
+        def preview_photo(key):
+            nonlocal photo_host
+            url=self.photos(split_jacket(key)[1]) if key and split_jacket(key)[1] else None
+            if url:photo_host=" https://"+urlsplit(url).hostname
+            return url
         try:
             method,path=environ.get("REQUEST_METHOD"),environ.get("PATH_INFO")
             queue=self.runtime.queue
@@ -267,7 +294,7 @@ class PublicHats:
                 return respond(200,body)
             jacket=path==JACKET_PATH
             if path not in {CHECKOUT_PATH,JACKET_PATH} or not (self.jacket_ready() if jacket else self.ready()) or queue is None:
-                raise CheckoutError(503,"Real merchandise orders are not available at the moment.")
+                raise CheckoutError(503,"This item isn't on sale right now. Please check back soon.")
             secret=queue.reader.secret
             if method=="GET":
                 query=parse_qs(environ.get("QUERY_STRING","")[:256],max_num_fields=4)
@@ -287,7 +314,7 @@ class PublicHats:
                         if design is None or design[0]!=size or not design[1]:
                             raise CheckoutError(409,"Your jacket preview has expired. Return to the shop and create it again.")
                         size=f"{size}:{preview}:{design[1]}"
-                return respond(200,order_form(self._form_token(secret,quantity,size),quantity,size))
+                return respond(200,order_form(self._form_token(secret,quantity,size),quantity,size,preview_photo(size)))
             if method!="POST" or environ.get("HTTP_ORIGIN")!=ORIGIN:
                 raise CheckoutError(403,"Invalid checkout request.")
             length=int(environ.get("CONTENT_LENGTH") or 0)
@@ -320,16 +347,16 @@ class PublicHats:
                 raise CheckoutError(409,"This checkout was already opened. Do not submit a duplicate order.")
             status_path=(JACKET_STATUS if jacket else STATUS_PATH)+"?token="+self.status_token(secret,form_nonce)
             producer=self.producer(queue.reader,queue.worker.provider,self.shipping,queue.worker.approved,env=self.runtime.env,art=getattr(queue.worker,"art",None))
-            jacket_size,preview,lettering=split_jacket(size) if jacket else (None,"","")
-            lines=[jacket_line(jacket_size,quantity,lettering,preview)] if jacket else [{"product":"dad-hat","quantity":quantity,"color":"Black"}]
+            lines=[order_line(quantity,size)]
             result=producer.create(lines,f["name"],address,
                                    customer_email=f["email"],max_total=50000 if jacket else MAX_TOTAL,return_url=ORIGIN+status_path)
             slots.attach(form_nonce,result["session_id"])
-            body=payment_page(result,self.runtime.env["STRIPE_LIVE_PUBLISHABLE_KEY"],nonce,public=True,return_path=status_path)
+            preview_photo(size)
+            body=self._payment(result,lines[0],nonce,status_path)
             payment=True
             return respond(200,body)
         except CheckoutError as e:
-            return respond(e.code,shell("Steel Crown checkout",f'<article><p>{esc(e.message)}</p></article>'))
+            return respond(e.code,shell("That didn't work",f'<div class="card"><p>{esc(e.message)}</p><p><a class="button" href="{SHOP}">Back to the shop</a></p></div>'))
         except Exception:
-            return respond(503,shell("Steel Crown checkout",'<article><p>Checkout could not be prepared. No payment has been taken by this form. Please return to the shop.</p></article>'))
+            return respond(503,shell("Checkout isn't available",f'<div class="card"><p>We couldn\'t prepare your checkout. You haven\'t been charged. Please try again in a few minutes.</p><p><a class="button" href="{SHOP}">Back to the shop</a></p></div>'))
 

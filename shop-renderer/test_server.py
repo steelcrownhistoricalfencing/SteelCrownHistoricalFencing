@@ -70,6 +70,7 @@ class RendererTest(unittest.TestCase):
             self.assertEqual((j["status"],len(j["images"]),j["images"][1]["label"]),("completed",2,"Model back"))
             self.assertIsNone(self.renderer.artwork(j["id"],"back"))
             self.assertEqual(self.renderer.preview_design(j["id"]),("L",name))
+            self.assertEqual(self.renderer.preview_photo(j["id"]),"https://files.cdn.printful.com/test.jpg")
         self.assertEqual(len(self.renders()),2)
     def test_same_name_in_another_size_needs_no_new_render(self):
         first=self.renderer.start("L","SMITH")
@@ -222,6 +223,11 @@ class RendererTest(unittest.TestCase):
             response=app(env,lambda s,h:status.append((s,h)))
             return status[0], json.loads(b"".join(response))
         self.assertEqual(call("GET","/healthz")[0][0],"200 OK")
+        for host,path,query,to in (("steel-crown-printful-preview.onrender.com","/shop/team-jacket","size=L","https://shop.steelcrownhistoricalfencing.com/shop/team-jacket?size=L"),
+                                   ("shop.steelcrownhistoricalfencing.com","/","","https://steelcrownhistoricalfencing.com/shop/")):
+            seen={}
+            app({"REQUEST_METHOD":"GET","PATH_INFO":path,"QUERY_STRING":query,"HTTP_HOST":host},lambda s,h:seen.update(h,status=s))
+            self.assertEqual((seen["status"],seen["Location"]),("302 Found",to))
         self.assertEqual(call("POST","/api/previews","https://evil.test",{"size":"L"})[0][0],"403 Forbidden")
         self.assertEqual(call("POST","/api/previews","https://steelcrownhistoricalfencing.com",{"size":"L"})[0][0],"503 Service Unavailable")
         self.assertEqual(call("POST","/api/orders","https://steelcrownhistoricalfencing.com",{})[0][0],"404 Not Found")
