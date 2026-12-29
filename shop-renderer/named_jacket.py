@@ -1,10 +1,11 @@
-"""Print files and order items for jackets with a customer's name on the back.
+"""Print files and order items for every live jacket, with or without a name.
 
 Printful refuses to reuse the synchronized product's generated panels in a
-custom order ("temporary print file"), so a named jacket is ordered from the
+custom order ("temporary print file"), so jackets are ordered from the
 catalog variant with all six panels supplied by URL. Five never change. Only
 the back is rendered per name, from the original artwork. Printful reports the
 MD5 of each file it stored, which proves it will print exactly our bytes.
+Unnamed jackets use the same path, so both always carry the same design.
 """
 import hashlib
 import hmac
@@ -31,7 +32,7 @@ FLAG = "SHOP_LIVE_NAMED_JACKETS"
 PRINT_ORIGIN = "https://shop.steelcrownhistoricalfencing.com"
 ROUTE = re.compile(r"/jacket-print/([0-9a-f]{64})/([a-z_]+)\.png")
 # Change when the artwork or layout changes: Printful caches files by URL.
-VERSION = "v1"
+VERSION = "v2"
 KEEP_SECONDS = 90 * 86400
 OPTIONS = [{"id": "stitch_color", "value": "black"}]
 
@@ -104,8 +105,6 @@ class PrintArt:
 
     def order_files(self, name):
         """Store the paid order's files once, so retries always send the same bytes."""
-        if not name:
-            hold("A personalized jacket needs a name.")
         try:
             with self.lock:
                 for old in self.files.glob("*-back.png") if self.files.is_dir() else ():
@@ -114,7 +113,7 @@ class PrintArt:
                 for placement in FILES:
                     self._ensure(placement, name)
         except (OSError, CheckoutError):
-            hold("Personalized print files could not be prepared.")
+            hold("Jacket print files could not be prepared.")
         return [{"type": p, "url": f"{PRINT_ORIGIN}/jacket-print/{self.token(p, name)}/{p}.png"} for p in FILES]
 
     def read(self, token, placement):
@@ -129,7 +128,7 @@ class PrintArt:
         match = ROUTE.fullmatch(url.removeprefix(PRINT_ORIGIN))
         data = self.read(match[1], placement) if match and match[2] == placement else None
         if data is None:
-            hold("Personalized print file is missing.")
+            hold("Jacket print file is missing.")
         return hashlib.md5(data, usedforsecurity=False).hexdigest()
 
 
@@ -146,7 +145,7 @@ def named_items(quote, catalog, art):
     # Same garment, so the standard product still proves size and stock.
     approved_jacket_items(unnamed(quote), catalog)
     if art is None:
-        hold("Personalized jackets are not released.")
+        hold("Jacket print files are not available.")
     line, = quote["lines"]
     return [{"variant_id": VARIANTS[line["size"]][0], "quantity": line["quantity"],
              "files": art.order_files(line["name"]), "options": OPTIONS}]

@@ -141,11 +141,12 @@ class PublicHats:
             return False
 
     def jacket_ready(self):
-        return self.ready() and self.runtime.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled"
+        return (self.ready() and self.runtime.env.get("SHOP_LIVE_PUBLIC_JACKETS")=="enabled"
+                and getattr(self.runtime.queue.worker,"art",None) is not None)
 
     def named_ready(self):
         return (self.jacket_ready() and self.runtime.env.get(NAMED_FLAG)=="enabled"
-                and self.previews is not None and getattr(self.runtime.queue.worker,"art",None) is not None)
+                and self.previews is not None)
 
     def _form_token(self,secret,quantity,size=None):
         now=int(self.clock())

@@ -495,16 +495,21 @@ it never trusts the browser's subtotal. The shipping form sends
 `Referrer-Policy: same-origin` so browsers include a correct same-origin POST
 Origin value. All payment and private status pages still use no-referrer.
 
-#### Personalized jackets
+#### Jackets, plain and personalized
 
 Supersedes earlier notes here that say personalized jackets cannot be fulfilled.
-Set `SHOP_LIVE_NAMED_JACKETS=enabled` to sell them. It also needs every standard
-jacket flag, `SHOP_ARTWORK_DIR`, and both original artwork files in that
+Set `SHOP_LIVE_NAMED_JACKETS=enabled` to sell them. All jackets need every
+standard jacket flag, `SHOP_ARTWORK_DIR`, and both original artwork files in that
 directory (upload them at `/owner/artwork` and `/owner/jacket-front`).
 
 - Checkout takes the size and name from a completed preview, which lasts 30
   minutes, and signs them into the Stripe order. An expired preview is refused,
   never replaced with an unnamed jacket.
+- Plain and personalized jackets print the same files, made by `production_art.py`.
+  The back logo is a 13" circle with its top edge fixed, to leave room for patches
+  below it. The synchronized Printful product and template keep an older 14.9" logo;
+  they only prove size, stock and price, and must not be ordered directly.
+- Previews use the same back. `PREVIEW_GROUPS` in `server.py` picks the models.
 - Printful does not accept the synchronized product's generated panels in a
   custom order. `named_jacket.py` therefore orders the catalog variant with six
   files by URL. Only the back depends on the name. The files are served from

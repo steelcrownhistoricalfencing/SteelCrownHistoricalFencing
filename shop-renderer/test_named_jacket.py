@@ -1,4 +1,4 @@
-"""Personalized jackets: exact name, exact files, never a blank substitute."""
+"""Live jackets: exact name, exact files, never a blank substitute."""
 from copy import deepcopy
 import hashlib
 import io
@@ -200,6 +200,21 @@ class NamedWorkerTests(TestCase):
         self.assertEqual(self.named_worker().process(SID), "submitted_verified")
         self.assertEqual((self.remote.creates, self.remote.confirms), (1, 1))
 
+    def test_plain_jacket_prints_our_files_not_the_saved_product(self):
+        self.named = [jacket_line("M", 1)]
+        self.remote.env.pop(FLAG)  # plain jackets do not need the names switch
+        self.assertEqual(self.named_worker().process(SID), "submitted_verified")
+        item, = self.payload["items"]
+        self.assertNotIn("sync_variant_id", item)
+        back = next(f["url"] for f in item["files"] if f["type"] == "back")
+        self.assertEqual(self.art.md5(back, "back"), hashlib.md5(b"back:").hexdigest())
+
+    def test_no_print_files_means_no_order(self):
+        self.named, self.art = [jacket_line("M", 1)], None
+        with self.assertRaises(ProductionHold):
+            self.named_worker().process(SID)
+        self.assertEqual(self.remote.creates, 0)
+
     def test_wrong_back_is_never_confirmed(self):
         self.status = "waiting"
         with self.assertRaises(ProductionHold):
@@ -249,10 +264,14 @@ class DraftPageTests(TestCase):
         self.assertIn("All files match.", html)
         self.provider.confirm.assert_not_called()
 
-    def test_refuses_strangers_forgeries_and_blanks(self):
+    def test_plain_draft(self):
+        self.assertEqual(self.request("POST", csrf="token", size="L", name="")[0]["status"], "303")
+        self.assertIn(self.art.token("back", ""), self.sent[0]["items"][0]["files"][1]["url"])
+
+    def test_refuses_strangers_and_forgeries(self):
         good = dict(csrf="token", size="L", name="Mineweaser")
         for code, origin, change in (("403", "https://evil.example", {}), ("403", ORIGIN, {"csrf": "bad"}),
-                                     ("400", ORIGIN, {"name": " "}), ("400", ORIGIN, {"size": "9XL"})):
+                                     ("400", ORIGIN, {"name": "<b>"}), ("400", ORIGIN, {"size": "9XL"})):
             self.assertEqual(self.request("POST", origin=origin, **{**good, **change})[0]["status"], code)
         self.owner.authenticate.side_effect = CheckoutError(401, "Sign in.")
         self.assertEqual(self.request("POST", **good)[0]["status"], "401")
