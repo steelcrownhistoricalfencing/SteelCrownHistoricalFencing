@@ -18,7 +18,7 @@ hide:
     <article class="sc-product-card">
       <a class="sc-card-photo" href="team-jacket/" aria-label="View Steel Crown Team Jacket">
         <img src="../assets/shop/team-jacket-front-hd.webp" alt="Steel Crown bomber jacket worn by a model, front" width="1600" height="1600" fetchpriority="high">
-        <img class="sc-card-alternate" src="../assets/shop/team-jacket-model-back.webp" alt="" width="800" height="800" loading="lazy">
+        <img class="sc-card-alternate" src="../assets/shop/team-jacket-model-back.webp" alt="" width="1600" height="1600" loading="lazy">
       </a>
       <div class="sc-card-info"><div><h3><a href="team-jacket/">Team Jacket</a></h3><p>Black · XS–3XL · Optional last name</p><p class="sc-card-price">$69.00</p></div><a class="sc-card-link" href="team-jacket/" aria-label="Customize Team Jacket">Customize <span aria-hidden="true">↗</span></a></div>
     </article>
