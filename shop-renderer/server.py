@@ -43,8 +43,14 @@ ROOT = Path(__file__).resolve().parent
 ORIGINS = {"https://steelcrownhistoricalfencing.com", "https://www.steelcrownhistoricalfencing.com"}
 POLL_INTERVAL = 12
 JOB_TTL = 1800
-MAX_JOBS = 30
-MAX_BYTES = 24 * 1024 * 1024
+MAX_JOBS = 300
+# Printful renders two mockups a minute for this account. Others wait in line.
+RENDERS_PER_MINUTE = 2
+MAX_WAITING = 30
+# A customer who closed the page stops polling and loses their place.
+# Browsers slow background tabs to about one request a minute.
+ABANDONED = 90
+ARTWORK_WAIT = 20
 PANEL_LIMIT = 4 * 1024 * 1024
 TEMPLATE_REVISION = 1797969863
 PANEL_PLACEMENTS = {"front", "back", "sleeve_right", "sleeve_left", "details"}
@@ -157,25 +163,6 @@ def panel_url(url):
     # Exact Printful-controlled storage observed in the authenticated response.
     return host == "printful-upload.s3-accelerate.amazonaws.com" or host.endswith(".printful.com") or host.endswith(".printfulcdn.com")
 
-def panel_refs(result, variant):
-    refs = {}
-    for panel in result.get("printfiles") or []:
-        placement, url = panel.get("placement"), panel.get("url")
-        ids = panel.get("variant_ids") or []
-        if placement not in PANEL_PLACEMENTS | {"label_inside"}:
-            continue
-        if variant not in ids:
-            # A native label can be shared across variants; do not take
-            # another specific variant's files.
-            if placement != "label_inside" or ids:
-                continue
-        if not panel_url(url) or placement in refs:
-            raise ApiError(409, "Printful returned unexpected panel artwork.")
-        refs[placement] = url
-    if not PANEL_PLACEMENTS.issubset(refs):
-        raise ApiError(409, "Printful did not return all five exterior jacket panels.")
-    return refs
-
 class PanelRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not panel_url(newurl):
@@ -212,18 +199,19 @@ def mockup_images(result, variant):
 PREVIEW_GROUPS = ("Flat","Ghost","Men's 2","Women's")
 
 class Renderer:
-    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, candidate_composer=build_back_candidate, artwork_store=None):
+    def __init__(self, remote=printful, clock=time.monotonic, downloader=download_panel, candidate_composer=build_back_candidate, artwork_store=None, panels=None):
         self.remote, self.clock = remote, clock
         self.downloader = downloader
         self.candidate_composer = candidate_composer
         self.artwork_store = artwork_store or ArtworkStore()
+        self.panels = panels or (lambda: None)
         self.source_lock = threading.Lock()
         self.source_cache = None
         self.lock = threading.RLock()
         self.jobs = {}
         self.by_design = {}
         self.starts = deque()
-        self.seeds = {}
+        self.rendered = {}
         self.metadata = None
         self.metadata_time = 0
         self.cooldown = 0
@@ -235,9 +223,9 @@ class Renderer:
                 job=self.jobs.pop(k)
                 if self.by_design.get(job["design"])==k:
                     self.by_design.pop(job["design"],None)
-        for key,seed in list(self.seeds.items()):
-            if now-seed["at"]>SEED_TTL:
-                self.seeds.pop(key,None)
+        for name,(at,_) in list(self.rendered.items()):
+            if now-at>JOB_TTL:
+                self.rendered.pop(name)
         while self.starts and now-self.starts[0]>=60:
             self.starts.popleft()
 
@@ -275,7 +263,7 @@ class Renderer:
 
     def reserve(self):
         self.clean()
-        if self.clock()<self.cooldown or len(self.starts)>=2:
+        if self.clock()<self.cooldown or len(self.starts)>=RENDERS_PER_MINUTE:
             return False
         self.starts.append(self.clock())
         return True
@@ -293,11 +281,9 @@ class Renderer:
     def original_back_candidate(self, job):
         """Optional original-file proof for a mockup, never for fulfillment."""
         file_id = os.environ.get("PRINTFUL_BACK_SOURCE_FILE_ID", "")
-        if not self.source_lock.acquire(blocking=False):
+        if not self.source_lock.acquire(timeout=ARTWORK_WAIT):
             return None
         try:
-            if job["revision"] != TEMPLATE_REVISION:
-                return None
             prints = job["prints"]
             maps = next(v["placements"] for v in prints["variant_printfiles"]
                         if v["variant_id"] == job["variant"])
@@ -370,101 +356,96 @@ class Renderer:
             if design in self.by_design:
                 job=self.jobs[self.by_design[design]]
                 if job["status"]!="failed":
+                    job["seen"]=self.clock()
                     return self.public(job)
                 self.by_design.pop(design)
-            if len(self.jobs)>=MAX_JOBS or sum(sum(map(len,j["art"].values())) for j in self.jobs.values())>MAX_BYTES*2:
-                raise ApiError(429,"The preview generator is busy. Please try again in a minute.")
+            if len(self.jobs)>=MAX_JOBS or len(self.waiting())>=MAX_WAITING:
+                raise ApiError(429,"Many people are creating previews right now. Please try again in a few minutes.")
             pid,variants,prints,t=self.catalog()
             if size not in variants:
                 raise ApiError(409,"This size is not available on the Printful template.")
-            variant=variants[size]
-            if t.get("updated_at")!=TEMPLATE_REVISION:
-                raise ApiError(409,"The saved jacket design has changed and needs a new review.")
-            self.expected(variant,prints)
+            self.expected(variants[size],prints)
             key=secrets.token_urlsafe(24)
-            seed=self.seeds.get((size,t.get("updated_at")))
-            # Complete already queued work before accepting additional calls.
-            if self.clock()<self.cooldown or len(self.starts)>=2:
-                raise ApiError(429,"The preview generator is busy. Please try again in a minute.")
-            stage="named_ready" if seed else "template_ready"
-            job={"id":key,"design":design,"variant":variant,"created":self.clock(),
-                 "last_poll":self.clock(),"status":"pending","stage":stage,"art":{},"images":[],
-                 "prints":prints,"revision":t.get("updated_at"),"seed":seed}
+            job={"id":key,"design":design,"variant":variants[size],"created":self.clock(),"seen":self.clock(),
+                 "last_poll":self.clock(),"status":"pending","stage":"waiting","art":{},"images":[],"prints":prints}
             self.jobs[key]=job
             self.by_design[design]=key
         return self.submit(job)
 
+    def waiting(self):
+        """Jobs in line, oldest first, skipping customers who left the page."""
+        now=self.clock()
+        return [j for j in self.jobs.values() if j["stage"]=="waiting" and now-j["seen"]<=ABANDONED]
+
+    def complete(self,job,images):
+        job.update(images=images,status="completed",stage="completed",art={},created=self.clock())
+
+    def fail(self,job):
+        job.update(status="failed",stage="failed",art={})
+
     def submit(self,job):
         with self.lock:
-            stage=job["stage"]
-            if stage not in ("named_ready","template_ready") or not self.reserve():
+            if job["stage"]!="waiting":
+                return self.public(job)
+            self.clean()
+            done=self.rendered.get(job["design"][1])
+            if done:
+                # Printful's photos are the same for every size, so choosing
+                # another size with the same name needs no new render.
+                self.complete(job,done[1])
+                return self.public(job)
+            if any(j["stage"] in ("submitting","rendering") and j["design"][1]==job["design"][1] for j in self.jobs.values()):
+                return self.public(job)
+            if self.waiting()[:1]!=[job] or not self.reserve():
                 return self.public(job)
             job["stage"]="submitting"
         try:
             prints=job["prints"]
-            payload={"variant_ids":[job["variant"]],"format":"jpg","width":2000}
+            expected=self.expected(job["variant"],prints)
+            base=os.environ.get("PUBLIC_BASE_URL","").rstrip("/")
+            urls=self.panels()
+            back=self.original_back_candidate(job)
+            if base!="https://steel-crown-printful-preview.onrender.com" or not urls or back is None:
+                raise ApiError(503,"The jacket artwork is not available. Please try again.")
+            with self.lock:
+                job["art"]={"back":back}
+            urls={**urls,"back":f"{base}/art/{job['id']}/back.png"}
+            payload={"variant_ids":[job["variant"]],"format":"jpg","width":2000,
+                     "product_options":{"stitch_color":"black"},"files":[]}
             groups=[g for g in PREVIEW_GROUPS if g in prints.get("option_groups",[])]
             options=[o for o in ("Front","Back") if o in prints.get("options",[])]
             if groups:payload["option_groups"]=groups
             if options:payload["options"]=options
-            if stage=="template_ready":
-                payload["product_template_id"]=TEMPLATE_ID
-            else:
-                refs=job["seed"]["refs"]
-                expected=self.expected(job["variant"],prints)
-                base=os.environ.get("PUBLIC_BASE_URL","").rstrip("/")
-                if base!="https://steel-crown-printful-preview.onrender.com":
-                    raise ApiError(503,"Print artwork hosting is not configured yet.")
-                back=self.original_back_candidate(job)
-                if back is None:
-                    # The template's own back has an older logo size. Never show it.
-                    raise ApiError(503,"The jacket artwork is not available. Please try again.")
-                with self.lock:
-                    job["art"]={"back":back}
-                    job["artwork_source"]="original_source_candidate"
-                payload["files"]=[]
-                for placement,url in refs.items():
-                    if placement not in expected or placement=="label_inside":
-                        # Native inside label is left to Printful. This trial
-                        # is a garment mockup, not a production print order.
-                        continue
-                    w,h=expected[placement]
-                    if placement=="back":
-                        url=f"{base}/art/{job['id']}/back.png"
-                    payload["files"].append({"placement":placement,"image_url":url,
-                        "position":{"area_width":w,"area_height":h,"width":w,"height":h,"left":0,"top":0}})
-                payload["product_options"]={"stitch_color":"black"}
+            for placement in sorted(PANEL_PLACEMENTS):
+                w,h=expected[placement]
+                payload["files"].append({"placement":placement,"image_url":urls[placement],
+                    "position":{"area_width":w,"area_height":h,"width":w,"height":h,"left":0,"top":0}})
             result=self.remote("POST",f"/mockup-generator/create-task/{BOMBER_PRODUCT_ID}",payload)
             if not result.get("task_key"):
                 raise ApiError(502,"Printful did not create a preview task.")
             with self.lock:
-                job["task_key"]=result["task_key"]
-                job["stage"]="template_pending" if stage=="template_ready" else "named_pending"
-                job["last_poll"]=self.clock()
+                job.update(task_key=result["task_key"],stage="rendering",last_poll=self.clock())
                 return self.public(job)
         except ApiError as e:
             with self.lock:
-                job["art"]={}
                 if e.code==429:
                     self.cooldown=self.clock()+60
-                    job["stage"]=stage
+                    job.update(stage="waiting",art={})
                     return self.public(job)
-                job["status"]="failed"
-                job["stage"]="failed"
+                self.fail(job)
             raise
-        except (KeyError,ValueError,TypeError,OSError):
+        except Exception:
             with self.lock:
-                job["art"]={}
-                job["status"]="failed"
-                job["stage"]="failed"
+                self.fail(job)
             raise ApiError(502,"Unable to prepare the jacket preview.") from None
 
     def public(self,job):
+        line=self.waiting()
         return {"id":job["id"],"status":job["status"],"size":job["design"][0],
                 "personalized":bool(job["design"][1]),"images":job["images"],
-                "artwork_source":job.get("artwork_source"),
                 "poll_after_seconds":POLL_INTERVAL,
-                "phase":"preparing_artwork" if job["stage"] in ("template_ready","template_pending","named_ready","submitting") else "rendering"}
+                "phase":"waiting" if job["stage"]=="waiting" else "rendering",
+                "place_in_line":line.index(job)+1 if job in line else 0}
 
     def status(self,key):
         with self.lock:
@@ -472,16 +453,15 @@ class Renderer:
             job=self.jobs.get(key)
             if not job:
                 raise ApiError(404,"Preview expired. Generate a new one.")
-            if job["status"]!="pending":
-                return self.public(job)
-            stage=job["stage"]
-            ready=stage in ("template_ready","named_ready")
-            if not ready:
-                if stage not in ("template_pending","named_pending") or self.clock()-job["last_poll"]<POLL_INTERVAL:
+            job["seen"]=self.clock()
+            if job["stage"]=="rendering":
+                if self.clock()-job["last_poll"]<POLL_INTERVAL:
                     return self.public(job)
                 job["last_poll"]=self.clock()
                 task_key=job["task_key"]
-        if ready:
+            elif job["stage"]!="waiting":
+                return self.public(job)
+        if job["stage"]=="waiting":
             return self.submit(job)
         try:
             result=self.remote("GET","/mockup-generator/task?"+urlencode({"task_key":task_key}))
@@ -492,41 +472,20 @@ class Renderer:
                     self.cooldown=self.clock()+60
                     return self.public(job)
             raise
-        advance=False
         with self.lock:
-            if job["stage"]!=stage:
+            if job["stage"]!="rendering":
                 return self.public(job)
-            remote_status=result.get("status")
-            if remote_status=="completed":
-                # The template only supplies the panels around the back. Its own
-                # pictures show the older, larger logo and are never returned.
-                if stage=="template_pending":
-                    try:
-                        refs=panel_refs(result,job["variant"])
-                        seed={"refs":refs,"at":self.clock()}
-                        self.seeds[(job["design"][0],job["revision"])]=seed
-                        job["seed"]=seed
-                        job["stage"]="named_ready"
-                        advance=True
-                    except ApiError:
-                        job["status"]="failed"
-                        job["stage"]="failed"
-                        raise
+            if result.get("status")=="completed":
+                images=mockup_images(result,job["variant"])
+                LOG.info("Printful completed jacket preview with %d usable images",len(images))
+                if images:
+                    self.rendered[job["design"][1]]=(self.clock(),images)
+                    self.complete(job,images)
                 else:
-                    job["images"]=mockup_images(result,job["variant"])
-                    job["status"]="completed" if job["images"] else "failed"
-                    job["stage"]=job["status"]
-                    job["art"]={}
-                    job["seed"]=None
-                    LOG.info("Printful completed jacket preview with %d usable images",len(job["images"]))
-            elif remote_status in ("failed","error"):
-                job["status"]="failed"
-                job["stage"]="failed"
-                job["art"]={}
-                job["seed"]=None
-        if advance:
-            return self.submit(job)
-        return self.public(job)
+                    self.fail(job)
+            elif result.get("status") in ("failed","error"):
+                self.fail(job)
+            return self.public(job)
 
     def artwork(self,key,placement):
         with self.lock:
@@ -538,7 +497,7 @@ class Renderer:
         with self.lock:
             self.clean()
             job = self.jobs.get(key, {})
-            if job.get("status") == "completed" and job.get("revision") == TEMPLATE_REVISION:
+            if job.get("status") == "completed":
                 return job["design"]
             return None
 
@@ -546,8 +505,7 @@ class Renderer:
         with self.lock:
             self.clean()
             job = self.jobs.get(key, {})
-            return (job.get("status") == "completed" and job.get("design") == (size,name)
-                    and job.get("revision") == TEMPLATE_REVISION)
+            return (job.get("status") == "completed" and job.get("design") == (size,name))
 
 def application_factory(renderer=None, checkout=None, shipping=None, owner=None, production=None):
     renderer = renderer or Renderer()
@@ -555,6 +513,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
     shipping = shipping or ShippingQuotes(renderer)
     owner = owner or OwnerReview(checkout, renderer)
     production = production or ProductionRuntime()
+    renderer.panels = lambda: production.art.shared_urls() if getattr(production,"art",None) else None
     pilot = LivePilot(owner, production, shipping)
     jacket_draft = JacketDraft(owner, production)
     public_hats = PublicHats(production, shipping, previews=getattr(renderer,"preview_design",None))

@@ -73,6 +73,13 @@ class ArtTests(TestCase):
         self.assertNotIn("printful", PRINT_ORIGIN)
         self.assertTrue(all(f["url"].startswith(PRINT_ORIGIN + "/") for f in self.art.order_files("SMITH")))
 
+    def test_preview_panels_are_the_printed_ones(self):
+        urls = self.art.shared_urls()
+        self.assertEqual(set(urls), {"front", "sleeve_left", "sleeve_right", "details"})
+        printed = {f["type"]: f["url"] for f in self.art.order_files("SMITH")}
+        self.assertEqual(urls["front"], printed["default"])
+        self.assertEqual(self.art.md5(urls["details"], "details"), hashlib.md5(b"shared:details").hexdigest())
+
     def test_stored_file_is_reused_not_rendered_again(self):
         url = next(f["url"] for f in self.art.order_files("SMITH") if f["type"] == "back")
         with patch.object(Art, "_render", side_effect=AssertionError("rendered twice")):
@@ -296,7 +303,7 @@ class NamedPublicTests(TestCase):
 
     def setUp(self):
         test_public_hats.PublicTests.setUp(self)
-        self.env["SHOP_LIVE_PUBLIC_JACKETS"] = "enabled"
+        self.env["SHOP_LIVE_PUBLIC_JACKETS"] = self.env["SHOP_LIVE_SELL_JACKETS"] = "enabled"
         self.env[FLAG] = "enabled"
         self.queue.worker.art = object()
         self.designs = {PREVIEW: ("M", "O’BRIEN")}

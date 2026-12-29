@@ -59,8 +59,14 @@ class JacketPublicContract(PublicTests):
         r,_=self.request(path=JACKET_PATH,query="size=M")
         self.assertTrue(r["status"].startswith("503"))
         self.env["SHOP_LIVE_PUBLIC_JACKETS"]="enabled"
+        self.env["SHOP_LIVE_SELL_JACKETS"]="enabled"
         self.assertFalse(self.public.jacket_ready())  # no print files, no sale
         self.queue.worker.art=object()
+        self.env["SHOP_LIVE_SELL_JACKETS"]="disabled"
+        self.assertEqual((self.public.ready(),self.public.jacket_ready()),(True,False))
+        self.env.update(SHOP_LIVE_SELL_JACKETS="enabled",SHOP_LIVE_PUBLIC_HATS="disabled")
+        self.assertEqual((self.public.ready(),self.public.jacket_ready()),(False,True))
+        self.env["SHOP_LIVE_PUBLIC_HATS"]="enabled"
         r,b=self.request(path=JACKET_PATH,query="size=M&quantity=1")
         self.assertTrue(r["status"].startswith("200"),b)
         self.assertIn("$69.00",b)

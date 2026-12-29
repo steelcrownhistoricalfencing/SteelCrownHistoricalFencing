@@ -18,9 +18,11 @@ hide:
       </div>
       <div class="sc-shop-gallery-options" role="group" aria-label="Product photos">
         <button type="button" data-photo="../../assets/shop/team-jacket-front-hd.webp" aria-pressed="true" aria-label="Model front"><img src="../../assets/shop/team-jacket-front-hd.webp" alt="" width="1600" height="1600"><span>Model front</span></button>
-        <button type="button" data-photo="../../assets/shop/team-jacket-model-back.webp" aria-pressed="false" aria-label="Model back"><img src="../../assets/shop/team-jacket-model-back.webp" alt="" width="800" height="800"><span>Model back</span></button>
-        <button type="button" data-photo="../../assets/shop/team-jacket-flat-front-hd.webp" aria-pressed="false" aria-label="Front"><img src="../../assets/shop/team-jacket-flat-front-hd.webp" alt="" width="800" height="800"><span>Front</span></button>
-        <button type="button" data-photo="../../assets/shop/team-jacket-back-sample.webp" aria-pressed="false" aria-label="Back"><img src="../../assets/shop/team-jacket-back-sample.webp" alt="" width="800" height="800"><span>Back</span></button>
+        <button type="button" data-photo="../../assets/shop/team-jacket-model-back.webp" aria-pressed="false" aria-label="Model back"><img src="../../assets/shop/team-jacket-model-back.webp" alt="" width="1600" height="1600" loading="lazy"><span>Model back</span></button>
+        <button type="button" data-photo="../../assets/shop/team-jacket-women-front.webp" aria-pressed="false" aria-label="Model front 2"><img src="../../assets/shop/team-jacket-women-front.webp" alt="" width="1600" height="1600" loading="lazy"><span>Model front 2</span></button>
+        <button type="button" data-photo="../../assets/shop/team-jacket-women-back.webp" aria-pressed="false" aria-label="Model back 2"><img src="../../assets/shop/team-jacket-women-back.webp" alt="" width="1600" height="1600" loading="lazy"><span>Model back 2</span></button>
+        <button type="button" data-photo="../../assets/shop/team-jacket-flat-front-hd.webp" aria-pressed="false" aria-label="Front"><img src="../../assets/shop/team-jacket-flat-front-hd.webp" alt="" width="1600" height="1600" loading="lazy"><span>Front</span></button>
+        <button type="button" data-photo="../../assets/shop/team-jacket-back-sample.webp" aria-pressed="false" aria-label="Back"><img src="../../assets/shop/team-jacket-back-sample.webp" alt="" width="1600" height="1600" loading="lazy"><span>Back</span></button>
       </div>
       <p class="sc-shop-gallery-note" data-gallery-caption>Original Printful product images. Sample lettering shows where names will appear.</p>
     </section>
