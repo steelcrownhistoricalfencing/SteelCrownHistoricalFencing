@@ -34,6 +34,13 @@ def positive(value):
     return type(value) is int and 0 < value < 10**15
 
 
+def plain_color(value):
+    """Printful saves thread colors as #96a1a8 but returns #96A1A8 in an order."""
+    if isinstance(value, list):
+        return [plain_color(v) for v in value]
+    return value.lower() if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value) else value
+
+
 def design_signature(item):
     """Pin exact provider file IDs, types, hashes, processed status and options.
 
@@ -53,7 +60,7 @@ def design_signature(item):
                 or len({option["id"] for option in options}) != len(options)):
             hold("Print files or embroidery options are unverified.")
         identity = {"files": sorted((f["type"], f["id"], f["hash"].lower()) for f in files),
-                    "options": sorted((o["id"], o["value"]) for o in options)}
+                    "options": sorted((o["id"], plain_color(o["value"])) for o in options)}
         return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":"),
                                          allow_nan=False).encode()).hexdigest()
     except (TypeError, ValueError, KeyError, AttributeError):
@@ -117,7 +124,10 @@ class Fixed(Product):
                 or row.get("availability_status") != "active" or row.get("variant_id") != pinned.catalog_id
                 or design_signature(row) != pinned.design_hash):
             hold(f"{self.title} stock or artwork changed.")
-        return {"sync_variant_id": pinned.sync_id, "quantity": line["quantity"]}
+        # Printful drops the saved thread colors from an order unless they are
+        # sent again, and would then choose its own.
+        options = [{"id": o["id"], "value": o["value"]} for o in row["options"] if o["value"] not in ([], "", None)]
+        return {"sync_variant_id": pinned.sync_id, "quantity": line["quantity"], **({"options": options} if options else {})}
 
     def matches(self, actual, expected, line, shop, check_stock):
         pinned = self._approved(shop)[line["variant"]]
