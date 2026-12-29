@@ -141,7 +141,12 @@ def payment_page(result, pk, nonce, *, public=False, return_path=PATH):
    payment.mount("#payment-element");
    const result=await checkout.loadActions();
    if(result.type!=="success") throw new Error();
-   if(!showTotal(result.actions.getSession())){changed(); return;}
+   // Our server saved the shipping address and only it may change it. Stripe.js
+   // does not see that address until the session is refreshed this way, and
+   // confirm() throws without one.
+   const synced=await result.actions.runServerUpdate(async()=>{});
+   if(synced.type!=="success" || !synced.session.shippingAddress) throw new Error("Shipping address not available.");
+   if(!showTotal(synced.session)){changed(); return;}
    actions=result.actions; update();
  }catch(e){console.error("Payment form failed to load:",e&&e.message);notice.textContent="Secure payment fields could not load. No new checkout will be created.";}
 })();
