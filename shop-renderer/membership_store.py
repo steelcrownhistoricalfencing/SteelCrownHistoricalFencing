@@ -3,16 +3,13 @@
 One SQLite file on the server's private disk. No card numbers are ever stored.
 Sign-in tokens and sessions are stored only as hashes.
 """
-import base64
 import contextlib
 import hashlib
 import hmac
-import json
 import os
 from pathlib import Path
 import secrets
 import sqlite3
-import struct
 import threading
 import time
 
@@ -33,7 +30,7 @@ CREATE TABLE IF NOT EXISTS links(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name T
 CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, subject TEXT NOT NULL, data TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, role TEXT NOT NULL, subject TEXT NOT NULL, csrf TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS admins(id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  password TEXT NOT NULL, totp TEXT NOT NULL, last_step INTEGER NOT NULL DEFAULT 0);
+  password TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS attempts(key TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS attempts_key ON attempts(key, at);
 CREATE TABLE IF NOT EXISTS audit(at INTEGER NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL);
@@ -41,7 +38,7 @@ CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 LINK_SECONDS = 14 * 86400
-TOKEN_SECONDS = {"signin": 900, "email": 3600, "admin": 86400}
+TOKEN_SECONDS = {"signin": 900, "email": 3600, "admin": 86400, "code": 600}
 SESSION_SECONDS = {"member": 30 * 86400, "admin": 12 * 3600}
 PERSON_FIELDS = {"name", "email", "phone", "emergency_name", "emergency_phone", "photo", "waiver", "spond", "notes", "reminders",
                  "customer", "subscription", "status", "period_end", "resumes", "retry", "card", "member_since"}
@@ -62,12 +59,6 @@ def check_password(password, saved):
     return hmac.compare_digest(hash_password(password, salt), saved)
 
 
-def totp(secret, step):
-    mac = hmac.new(base64.b32decode(secret), struct.pack(">Q", step), hashlib.sha1).digest()
-    at = mac[-1] & 15
-    return f"{(struct.unpack('>I', mac[at:at + 4])[0] & 0x7FFFFFFF) % 10**6:06d}"
-
-
 class Store:
     def __init__(self, directory, *, clock=time.time):
         self.directory, self.clock = Path(directory), clock
@@ -76,6 +67,8 @@ class Store:
         self.lock = threading.RLock()
         with self.tx() as db:
             db.executescript(SCHEMA)
+            for old in {row["name"] for row in db.execute("PRAGMA table_info(admins)")} & {"totp", "last_step"}:
+                db.execute(f"ALTER TABLE admins DROP COLUMN {old}")  # Phone-app codes, replaced by emailed ones.
         with contextlib.suppress(OSError):
             os.chmod(self.path, 0o600)
         self.secret = self.setting("secret") or self.setting("secret", secrets.token_hex(32))
@@ -231,28 +224,34 @@ class Store:
             return db.execute("INSERT OR IGNORE INTO sent VALUES (?,?)", (key, self.now())).rowcount == 1
 
     # Admins --------------------------------------------------------------
-    def save_admin(self, name, email, password, secret):
+    def save_admin(self, name, email, password):
         with self.tx() as db:
             old = db.execute("SELECT id FROM admins WHERE email=?", (email,)).fetchone()
             aid = old["id"] if old else secrets.token_hex(8)
-            db.execute("INSERT OR REPLACE INTO admins(id,name,email,password,totp) VALUES (?,?,?,?,?)", (aid, name, email, hash_password(password), secret))
+            db.execute("INSERT OR REPLACE INTO admins(id,name,email,password) VALUES (?,?,?,?)", (aid, name, email, hash_password(password)))
             db.execute("DELETE FROM sessions WHERE role='admin' AND subject=?", (aid,))
         return aid
 
     def admin(self, value, field="id"):
         return self.row(f"SELECT * FROM admins WHERE {'email' if field == 'email' else 'id'}=?", value)
 
-    def check_code(self, aid, code):
-        """Each phone code works once."""
-        code = "".join(c for c in code if c.isdigit())
-        now = self.now() // 30
-        with self.tx() as db:
-            admin = db.execute("SELECT totp,last_step FROM admins WHERE id=?", (aid,)).fetchone()
-            for step in (now - 1, now, now + 1):
-                if admin and step > admin["last_step"] and hmac.compare_digest(totp(admin["totp"], step), code):
-                    db.execute("UPDATE admins SET last_step=? WHERE id=?", (step, aid))
-                    return True
-        return False
+    def new_code(self, subject):
+        """(ticket for the page, 6-digit code for the email). Good for one subject, 10 minutes and 5 guesses."""
+        code = f"{secrets.randbelow(10**6):06d}"
+        self.run("DELETE FROM tokens WHERE purpose='code' AND subject=?", subject)
+        ticket = self.new_token("code", subject)
+        self.run("UPDATE tokens SET data=? WHERE hash=?", self._code_hash(ticket, code), digest(ticket))
+        return ticket, code
+
+    def _code_hash(self, ticket, code):
+        return hmac.new(self.secret.encode(), f"code:{ticket}:{code}".encode(), hashlib.sha256).hexdigest()
+
+    def use_code(self, subject, ticket, code):
+        code = "".join(c for c in code if c in "0123456789")
+        found = self.peek_token("code", ticket)
+        if not found or found["subject"] != subject or not self.allow("code:" + ticket, 5, 3600):
+            return False
+        return hmac.compare_digest(found["data"], self._code_hash(ticket, code)) and self.use_token("code", ticket) is not None
 
     def log(self, who, action):
         self.run("INSERT INTO audit VALUES (?,?,?)", self.now(), who, action)

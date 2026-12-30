@@ -100,7 +100,7 @@ def build(directory, port, *, stripe_key="", samples=True):
     def serve(environ, start_response):
         path = environ["PATH_INFO"]
         def reply(body, to=None):
-            data = body.encode()
+            data = body.replace(pages.BANNER, pages.TEST_BANNER).encode()
             start_response("303 See Other" if to else "200 OK", [("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(data)))] + ([("Location", to)] if to else []))
             return [data]
         if app.handles(path):

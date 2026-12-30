@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 from PIL import Image
@@ -17,8 +18,10 @@ import stripe
 
 from checkout import CheckoutError
 from membership import WEBHOOK, Membership
+from membership_admin import main as admin_command
+from membership_billing import live_problems
 from membership_fake import FakeStripe
-from membership_store import open_backup, totp
+from membership_store import Store, open_backup
 
 BASE, WHSEC = "https://shop.example", "whsec_fake"
 
@@ -59,9 +62,13 @@ class MembershipTests(unittest.TestCase):
         self.now, self.sent, self.dir = at(2027, 1, 12, 17), [], temp.name
         self.fake = FakeStripe(clock=lambda: self.now)
         self.env = {"MEMBERSHIP_DATA_DIR": temp.name, "MEMBERSHIP_BASE_URL": BASE, "MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET": WHSEC, "SHOP_MAIL_USER": "club@example.com", "SHOP_MAIL_PASSWORD": "x"}
-        self.app = Membership(self.env, client=self.fake, clock=lambda: self.now, background=False, send=lambda u, p, m: self.sent.append((m["To"], m["Subject"], m.get_content())))
+        self.app = Membership(self.env, client=self.fake, clock=lambda: self.now, background=False, send=self.keep)
         self.app.billing.set_up()
         self.store = self.app.store
+
+    def keep(self, user, password, m):
+        self.files = [part.get_content() for part in m.iter_attachments()]
+        self.sent.append((m["To"], m["Subject"], m.get_body().get_content()))
 
     def invite(self, kind="join", name="Example Fencer", email="fencer@example.com", first=None):
         return self.app.link_url(self.store.new_link(kind, name, email, first))
@@ -85,18 +92,28 @@ class MembershipTests(unittest.TestCase):
         """Sign in again after time passes."""
         b.jar["__Host-sc_member"] = self.store.start_session("member", person["id"])
 
-    def admin(self, email="admin@example.com"):
+    GOOD = {"email": "admin@example.com", "password": "correct horse battery"}
+
+    def admin(self):
+        if not self.store.admin("admin@example.com", "email"):
+            path = "/club/setup/" + self.store.new_token("admin", "admin@example.com", "Admin")
+            self.assertEqual(Browser(self.app)(path, {"password": "correct horse battery"}), 303)
         b = Browser(self.app)
-        path = "/club/setup/" + self.store.new_token("admin", email, "Admin")
-        self.assertEqual(b(path), 200)
-        self.secret = re.search(r"Enter this key: <strong>(\w+)", b.html)[1]
-        self.assertEqual(b(path, {"password": "correct horse battery", "code": self.code()}), 303, b.html)
+        self.assertEqual(b("/club/sign-in", self.GOOD), 200, b.html)
+        self.assertEqual(b("/club/sign-in", {"email": "admin@example.com", "ticket": self.ticket(b), "code": self.code()}), 303, b.html)
         self.assertEqual(b("/club"), 200)
         return b
 
+    def ticket(self, b):
+        return re.search(r'name="ticket" value="([^"]+)"', b.html)[1]
+
     def code(self):
-        self.now += 30
-        return totp(self.secret, self.now // 30)
+        return re.search(r"Your code is (\d{6})", next(s[2] for s in reversed(self.sent) if "Your code is" in s[2]))[1]
+
+    def confirm(self, b, path, **fields):
+        """Submit a protected action, then the emailed code. Returns the final status."""
+        self.assertEqual(b.post(path, **fields), 200, b.html); self.assertIn("Confirm it's you", b.html)
+        return b.post(path, **fields, ticket=self.ticket(b), code=self.code())
 
     # Joining
     def test_join_charges_today_and_every_month_on_that_day(self):
@@ -162,23 +179,54 @@ class MembershipTests(unittest.TestCase):
         self.assertEqual(sorted(s["status"] for s in self.fake.db["sessions"].values()), ["expired", "open"])
 
     def test_failed_email_is_retried(self):
-        self.app.send = lambda *a: (_ for _ in ()).throw(OSError())
-        with self.assertRaises(OSError): self.app.mail_once("k", "a@example.com", "Hi", "Text")
-        self.app.send = lambda u, p, m: self.sent.append(m["Subject"])
+        with patch.object(self.app, "send", side_effect=OSError), self.assertRaises(OSError): self.app.mail_once("k", "a@example.com", "Hi", "Text")
         for _ in range(2): self.app.mail_once("k", "a@example.com", "Hi", "Text")
-        self.assertEqual(self.sent, ["[TEST] Hi"])
+        self.assertEqual([s[1] for s in self.sent], ["[TEST] Hi"])
 
     def test_encrypted_backup(self):
-        self.buy(); b = self.admin(); b("/club/settings")
-        self.assertEqual(b.post("/club/backup", passphrase="a long passphrase", code="000000"), 403)
-        b("/club/settings"); body = {"csrf": re.search(r'name="csrf" value="([^"]+)"', b.html)[1], "passphrase": "a long passphrase", "code": self.code()}
-        raw = urlencode(body).encode(); out = {}
+        self.buy(); b = self.admin(); b("/club/settings"); b.post("/club/backup"); out = {}
+        raw = urlencode({"csrf": re.search(r'name="csrf" value="([^"]+)"', b.html)[1], "ticket": self.ticket(b), "passphrase": "a long passphrase", "code": self.code()}).encode()
         data = b"".join(self.app.handle({"PATH_INFO": "/club/backup", "REQUEST_METHOD": "POST", "CONTENT_LENGTH": str(len(raw)), "HTTP_ORIGIN": BASE,
                                          "HTTP_COOKIE": "; ".join(f"{k}={v}" for k, v in b.jar.items()), "wsgi.input": io.BytesIO(raw)}, lambda s, h: out.update(s=s)))
         self.assertEqual(out["s"], "200 OK"); self.assertNotIn(b"fencer@example.com", data)
         self.assertIn(b"fencer@example.com", open_backup(data, "a long passphrase"))
         for bad in ((data, "another passphrase"), (data[:-1] + bytes([data[-1] ^ 1]), "a long passphrase")):
             with self.assertRaises(Exception): open_backup(*bad)
+
+    def test_weekly_backup_email(self):
+        self.buy(); self.sent.clear(); self.app.tick(); self.assertEqual(self.sent, [])
+        self.env["MEMBERSHIP_BACKUP_PASSPHRASE"] = "sixteen letters or more"
+        for days in (0, 1, 5): self.now += days * 86400; self.app.tick()
+        self.assertEqual([s[1] for s in self.sent], ["[TEST] Weekly membership backup"])
+        self.assertIn(b"fencer@example.com", open_backup(self.files[0], "sixteen letters or more"))
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "x.backup").write_bytes(self.files[0]); out = str(Path(d, "members.sqlite3"))
+            command = ["open-backup", str(Path(d, "x.backup")), out]; ask = lambda _: "sixteen letters or more"
+            self.assertIn("Opened", admin_command(command, {}, ask)); self.assertIn("already exists", admin_command(command, {}, ask))
+            restored = Store(d, clock=lambda: self.now); self.assertEqual(restored.person_by("email", "fencer@example.com")["status"], "active")
+        self.now += 2 * 86400; self.app.tick(); self.assertEqual(len(self.sent), 2)
+
+    def test_real_payments_need_every_condition(self):
+        live = {"MEMBERSHIP_MODE": "live", "MEMBERSHIP_LIVE_APPROVED": "yes", "MEMBERSHIP_SALES_TAX": "not_required", "MEMBERSHIP_STRIPE_LIVE_KEY": "rk_live_FAKEONLY123", "MEMBERSHIP_STRIPE_LIVE_WEBHOOK_SECRET": "whsec_x",
+                "SHOP_MAIL_USER": "club@example.com", "SHOP_MAIL_PASSWORD": "x", "MEMBERSHIP_BACKUP_PASSPHRASE": "sixteen letters or more", "MEMBERSHIP_DATA_DIR": self.dir, "MEMBERSHIP_BASE_URL": BASE}
+        self.assertEqual(live_problems(live), []); self.assertTrue(Membership(live).enabled())
+        for name, value in (("MEMBERSHIP_LIVE_APPROVED", ""), ("MEMBERSHIP_SALES_TAX", ""), ("MEMBERSHIP_STRIPE_LIVE_KEY", "sk_live_FAKEONLY123"), ("MEMBERSHIP_STRIPE_LIVE_KEY", "rk_test_FAKEONLY123"), ("MEMBERSHIP_STRIPE_LIVE_WEBHOOK_SECRET", ""),
+                            ("SHOP_MAIL_PASSWORD", ""), ("MEMBERSHIP_BACKUP_PASSPHRASE", "short"), ("MEMBERSHIP_BASE_URL", "http://shop.example"), ("MEMBERSHIP_MODE", "Live")):
+            env = {**live, name: value}; self.assertFalse(Membership(env).handles("/club"), name)
+        self.assertIn("Blocking", admin_command(["check"], {**live, "MEMBERSHIP_SALES_TAX": ""}))
+        with self.assertRaises(RuntimeError): Membership(live, client=self.fake).billing  # a test database
+
+    def test_live_mode_uses_live_payments_and_no_test_notice(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = {**self.env, "MEMBERSHIP_MODE": "live", "MEMBERSHIP_DATA_DIR": d}; fake = FakeStripe(clock=lambda: self.now)
+            app = Membership(env, client=fake, clock=lambda: self.now, background=False, send=self.keep)
+            with self.assertRaises(CheckoutError): app.billing.set_up()  # test-mode prices are refused
+            add = fake.add; fake.add = lambda t, p, **f: add(t, p, **{**f, "livemode": True}); fake.db["prices"].clear(); app.billing.set_up()
+            link = app.store.new_link("join", "Example Fencer", "fencer@example.com"); b = Browser(app); b(app.link_url(link))
+            self.assertNotIn("Test version", b.html); self.assertNotIn("banner", b.html)
+            self.assertEqual(b(app.link_url(link), {"name": "Example Fencer"}), 503)  # a test-mode payment page is refused
+            app.mail("a@example.com", "Hi", "Text"); self.assertEqual(self.sent[-1][1], "Hi")
+        Browser(self.app)("/account/sign-in"); b = Browser(self.app); b("/account/sign-in"); self.assertIn("Test version", b.html)
 
     def test_only_the_paying_browser_is_signed_in(self):
         b, _ = self.buy()
@@ -290,19 +338,27 @@ class MembershipTests(unittest.TestCase):
         self.assertIn("frame-ancestors 'none'", csp); self.assertNotIn("script-src 'unsafe", csp); self.assertEqual(b.headers["Cache-Control"], "no-store, private")
 
     # Admins
-    def test_admin_sign_in_needs_password_and_fresh_code(self):
-        self.admin(); b = Browser(self.app)
-        good = {"email": "admin@example.com", "password": "correct horse battery"}
-        code = self.code()
-        self.assertEqual(b("/club/sign-in", {**good, "password": "wrong", "code": code}), 403)
-        self.assertEqual(b("/club/sign-in", {**good, "code": "000000"}), 403)
-        self.assertEqual(b("/club/sign-in", {**good, "code": code}), 303)
-        self.assertEqual(Browser(self.app)("/club/sign-in", {**good, "code": code}), 403)
-        for _ in range(8): b("/club/sign-in", {**good, "code": "111111"})
-        self.assertEqual(b("/club/sign-in", {**good, "code": self.code()}), 429)
-        self.now += 13 * 3600; self.assertEqual(b("/club"), 303)
+    def test_admin_sign_in_needs_password_and_emailed_code(self):
+        self.admin(); b = Browser(self.app); self.sent.clear()
+        self.assertEqual(b("/club/sign-in", {**self.GOOD, "password": "wrong"}), 403); self.assertEqual(self.sent, [])
+        b("/club/sign-in", self.GOOD); ticket, code = self.ticket(b), self.code()
+        self.assertNotIn(code, self.sent[0][1]); self.assertNotIn(code, b.html); self.assertEqual(b("/club"), 303)
+        wrong = "000000" if code != "000000" else "111111"
+        finish = lambda c, t=ticket, who=b: who("/club/sign-in", {"email": "admin@example.com", "ticket": t, "code": c})
+        self.assertEqual((finish(wrong), finish(code, "x" * 43), finish(code)), (403, 403, 303))
+        self.assertEqual(finish(code, who=Browser(self.app)), 403)
+        b("/club/sign-in", self.GOOD); ticket = self.ticket(b)
+        self.assertEqual([finish(wrong, ticket) for _ in range(5)] + [finish(self.code(), ticket)], [403] * 6)
+        b("/club/sign-in", self.GOOD); ticket = self.ticket(b); self.now += 601; self.assertEqual(finish(self.code(), ticket), 403)
+        for _ in range(8): b("/club/sign-in", {**self.GOOD, "password": "wrong"})
+        self.assertEqual(b("/club/sign-in", self.GOOD), 429)
+        b = Browser(self.app); self.now += 1000; b = self.admin(); self.now += 13 * 3600; self.assertEqual(b("/club"), 303)
         saved = Path(self.dir, "members.sqlite3").read_bytes()
         for secret in ("correct horse battery", b.jar["__Host-sc_admin"]): self.assertNotIn(secret.encode(), saved)
+
+    def test_no_admin_sign_in_when_email_is_broken(self):
+        self.admin(); self.app.send = lambda *a: (_ for _ in ()).throw(OSError())
+        b = Browser(self.app); self.assertEqual(b("/club/sign-in", self.GOOD), 503); self.assertEqual(b("/club"), 303)
 
     def test_admin_sends_and_cancels_links(self):
         b = self.admin(); b("/club/new/join"); self.sent.clear()
@@ -325,22 +381,26 @@ class MembershipTests(unittest.TestCase):
         b = self.admin(); b("/club"); self.assertIn("1 payment needs a look", b.html); b(page); b.post(page + "/waive"); b("/club"); self.assertIn("Everyone is up to date", b.html)
         b("/club/people.csv"); self.assertIn("'=HYPERLINK", b.html)
 
-    def test_refund_and_delete_need_a_new_code(self):
-        _, p = self.buy(); b = self.admin(); page = "/club/person/" + p["id"]; charge = self.store.payments(p["id"])[0]["id"]
-        b(page); self.assertEqual(b.post(page + "/refund", payment=charge, code="000000"), 403)
-        b(page); code = self.code(); self.assertEqual(b.post(page + "/refund", payment=charge, code=code), 303)
-        self.assertEqual(self.store.payments(p["id"])[0]["refunded"], 6000)
-        b(page); self.assertEqual(b.post(page + "/delete", code=code), 403)
-        b(page); self.assertEqual(b.post(page + "/delete", code=self.code()), 303)
-        self.assertIsNone(self.store.person(p["id"])); self.assertEqual(self.store.rows("SELECT * FROM payments"), [])
+    def test_refund_and_delete_need_a_code_for_that_action(self):
+        _, p = self.buy(); _, other = self.buy(name="Other", email="other@example.com"); b = self.admin(); page = "/club/person/" + p["id"]
+        charge = self.store.payments(p["id"])[0]["id"]; refunded = lambda: self.store.payments(p["id"])[0]["refunded"]
+        b(page); self.assertEqual(b.post(page + "/refund", payment=charge), 200); self.assertIn("Refund $60 to Example Fencer", b.html); self.assertEqual(refunded(), 0)
+        ticket, code, form = self.ticket(b), self.code(), b.html
+        self.assertEqual(b.post(page + "/refund", payment=charge, ticket=ticket, code="000000" if code != "000000" else "1"), 403); self.assertEqual(refunded(), 0)
+        for path in (page + "/delete", f"/club/person/{other['id']}/delete", "/club/lockdown"):
+            b.html = form; self.assertEqual(b.post(path, ticket=ticket, code=code), 403, path)
+        self.assertTrue(self.store.person(p["id"]) and self.store.person(other["id"]))
+        b.html = form; self.assertEqual(b.post(page + "/refund", payment=charge, ticket=ticket, code=code), 303, b.html); self.assertEqual(refunded(), 6000)
+        b(page); self.assertEqual(self.confirm(b, page + "/delete"), 303)
+        self.assertIsNone(self.store.person(p["id"])); self.assertEqual(len(self.store.rows("SELECT * FROM payments")), 1)
         self.assertEqual(next(iter(self.fake.db["subs"].values()))["status"], "canceled")
         self.assertNotIn(b"fencer@example.com", Path(self.dir, "members.sqlite3").read_bytes())
 
     def test_second_admin_and_lockdown(self):
         member, _ = self.buy(); b = self.admin(); b("/club/settings")
-        self.assertEqual(b.post("/club/admins", name="Cofounder", email="co@example.com", code=self.code()), 200, b.html)
+        self.assertEqual(self.confirm(b, "/club/admins", name="Cofounder", email="co@example.com"), 200, b.html)
         path = re.search(r"/club/setup/[\w-]+", b.html)[0]; self.assertEqual(Browser(self.app)(path), 200); setup = path
-        b("/club/settings"); self.assertEqual(b.post("/club/lockdown", code=self.code()), 303)
+        b("/club/settings"); self.assertEqual(self.confirm(b, "/club/lockdown"), 303)
         self.assertEqual((b("/club"), member("/account")), (303, 303)); self.assertEqual((Browser(self.app)(self.invite()), Browser(self.app)(setup)), (404, 404))
 
     # Stripe messages and schedule

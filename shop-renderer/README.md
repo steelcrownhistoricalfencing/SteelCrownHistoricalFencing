@@ -552,16 +552,17 @@ directory (upload them at `/owner/artwork` and `/owner/jacket-front`).
 
 ## Memberships and drop-ins (test version)
 
-Members join only through a personal link from the club dashboard. $60 is charged that day and on the same day each month, or from a later date the admin picks. Drop-ins pay $20 through their own link. Live Stripe keys are refused, and every path returns 404 unless `MEMBERSHIP_STRIPE_TEST_KEY` and `MEMBERSHIP_DATA_DIR` are set.
+Members join only through a personal link from the club dashboard. $60 is charged that day and on the same day each month, or from a later date the admin picks. Drop-ins pay $20 through their own link. Every path returns 404 unless `MEMBERSHIP_DATA_DIR` and a Stripe key are set.
 
 - `membership.py`: requests, sign-ins, permission checks, emails, webhook and hourly check. `membership_pages.py`: all HTML. `membership_billing.py`: all Stripe calls. `membership_store.py`: the private SQLite database.
 - `membership_fake.py`: a stand-in for Stripe used by the tests and practice mode only.
 - **Stripe is the source of truth.** `Billing.sync` copies one person's subscription and charges after every change, webhook and hourly check.
 - **Try it:** `pip install -r requirements.txt`, then `python membership_local.py`. Without a key it runs in practice mode with sample people. Emails appear at `/inbox` and are never sent. `--new-admin` prints a new setup link if a login is lost.
-- **Sign-in:** members use emailed links (15 minutes, one use). Admins use a password and a phone code. Refunds, deletions, new admins and lockdown need a fresh code.
-- **Backups:** daily copies stay on the server's disk for 14 days, so deleted details can remain there that long. Admins can also download an encrypted backup from Settings; `membership_store.open_backup` opens it.
+- **Sign-in:** members use emailed links (15 minutes, one use). Admins use a password and an emailed 6-digit code (10 minutes, one use, 5 guesses). Refunds, deletions, new admins, backups and lockdown each need a new code for that exact action.
+- **Backups:** daily copies stay on the server's disk for 14 days, so deleted details can remain there that long. With `MEMBERSHIP_BACKUP_PASSPHRASE` set, an encrypted copy is emailed to the club each week. Admins can also download one from Settings. Open one with `python membership_admin.py open-backup FILE OUTPUT`.
 - **Restricted key:** write access to Customers, Subscriptions, Products, Prices, Checkout Sessions, Customer portal, Invoices and Refunds, and read access to Charges.
 - **Webhook:** `/api/membership/webhook` with `MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET`. Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created`, `radar.early_fraud_warning.created`.
 - **Stripe dashboard settings, not controlled here:** after all retries fail, leave the subscription past due (never cancel); turn on receipts and expiring-card emails; turn on bank debits.
 - **Checked against Stripe's test mode with test clocks (2026-12-30):** first charge, later start date, renewal, pause, resume, cancel, undo, end, decline, new card, waive and refund. Stripe's hosted payment page must be checked by hand.
-- **Not done yet:** automatic off-server backups, sales tax, and live mode.
+- **On the server:** `python membership_admin.py check` lists what blocks real payments, `setup` creates the prices and portal settings in Stripe, and `new-admin EMAIL NAME` prints a setup link.
+- **Real payments** stay off unless `MEMBERSHIP_MODE=live` and every check in `membership_billing.live_problems` passes, including the owner's approval and a sales tax decision. Use a new, empty `MEMBERSHIP_DATA_DIR`: a test database can't be reused. Collecting sales tax isn't built.

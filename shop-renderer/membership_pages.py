@@ -25,9 +25,13 @@ table{width:100%;border-collapse:collapse}th{text-align:left;font-size:14px;colo
 .tag{display:inline-flex;gap:7px;align-items:center;font-weight:600;font-size:14px;white-space:nowrap}.tag::before{content:attr(data-i);width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;background:var(--c);color:#0c0c0e;font-weight:800}.ok{--c:#57c06a}.warn{--c:#fab219}.calm{--c:#9aa3b5}.plain{--c:#e6e6ea}.blue{--c:#7fb0e8}
 .filters a[aria-current]{background:var(--ink);color:#111}input,textarea{font:inherit;color:inherit;background:#0c0c0e;border:1px solid #5a5a65;border-radius:8px;min-height:46px;padding:10px 12px;width:100%}input[type=checkbox]{width:22px;min-height:22px;flex:none}textarea{min-height:110px}label{display:grid;gap:6px;font-weight:600;font-size:15px}label.check{display:flex;gap:10px;align-items:center;font-weight:500}
 .pass{aspect-ratio:1.6;background:linear-gradient(135deg,#2b2b31,#08080a 62%);border:1px solid #5b5b64;border-radius:18px;padding:clamp(16px,3vw,28px);display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}.pass .logo{position:absolute;right:4%;top:6%;width:46%;mix-blend-mode:screen;opacity:.62}.pass>div{display:flex;gap:14px;align-items:center;z-index:1}.pass strong{font-size:clamp(24px,4vw,36px);display:block;overflow-wrap:anywhere}.face{width:72px;height:72px;border-radius:50%;object-fit:cover;border:2px solid #c3c4c8;flex:none}
-.line{display:flex;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap}.line>*{overflow-wrap:anywhere}.hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(180px,.8fr);gap:24px;align-items:center}.hero img{mix-blend-mode:screen;width:min(100%,320px);justify-self:center}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}details form{margin-top:10px}.qr{background:#fff;padding:10px;border-radius:8px;width:220px}.qr svg{display:block;width:100%;height:auto}
+.line{display:flex;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap}.line>*{overflow-wrap:anywhere}.hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(180px,.8fr);gap:24px;align-items:center}.hero img{mix-blend-mode:screen;width:min(100%,320px);justify-self:center}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}details form{margin-top:10px}
 @media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}@media(max-width:640px){thead{display:none}tr{display:grid;grid-template-columns:1fr auto;padding:8px 0;border-top:1px solid var(--line)}td{border:0;padding:3px 0}td:nth-child(even){text-align:right}td:last-child{grid-column:1/-1;text-align:left}td:empty{display:none}.hero{grid-template-columns:1fr}.hero img{width:180px;grid-row:1;justify-self:start}}
 """
+
+
+BANNER = "<!--banner-->"  # Replaced when sent, so real payments never show the test notice.
+TEST_BANNER = '<div class="test"><strong>Test version.</strong> No real money moves.</div>'
 
 
 def usd(cents):
@@ -74,7 +78,7 @@ def page(title, body, *, nav="", narrow=False, home=SITE + "/", script=""):
             f'<title>{esc(title)} · Steel Crown</title><link rel="icon" href="{LOGO}"><link rel="apple-touch-icon" href="{LOGO}"><link rel="manifest" href="/account/app.webmanifest">'
             '<meta name="theme-color" content="#000000"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Steel Crown">'
             '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Saira+Semi+Condensed:wght@600;700&amp;display=swap">'
-            f'<style>{STYLE}</style></head><body><div class="test"><strong>Test version.</strong> No real money moves.</div>'
+            f'<style>{STYLE}</style></head><body>{BANNER}'
             f'<header class="top"><a class="home" href="{home}"><img src="{LOGO}" alt="">Steel Crown Historical Fencing</a><div>{nav}</div></header>'
             f'<main class="{"narrow" if narrow else ""}">{body}</main>{script}</body></html>')
 
@@ -195,21 +199,36 @@ def admin_nav(csrf):
 
 
 def admin_sign_in(error=""):
-    return page("Club sign-in", ('<h1>Club sign-in</h1>' + (f'<section class="panel alert" role="alert">{esc(error)}</section>' if error else "") + '<form class="panel gap" method="post" action="/club/sign-in">'
+    return page("Club sign-in", ('<h1>Club sign-in</h1>' + warn(error) + '<form class="panel gap" method="post" action="/club/sign-in">'
         + field("email", "Email", kind="email", extra="required maxlength=254 autocomplete=username") + field("password", "Password", kind="password", extra="required maxlength=200 autocomplete=current-password")
-        + field("code", "Code from your phone app", extra="required maxlength=8 inputmode=numeric autocomplete=one-time-code") + '<button class="main">Sign in</button></form>'), narrow=True)
+        + '<p class="soft sm">Next, we\'ll email you a one-time code.</p><button class="main">Continue</button></form>'), narrow=True)
 
 
-def admin_setup(name, email, action, secret, qr, error=""):
-    return page("Set up your login", (f'<div><h1>Set up your login</h1><p class="soft" style="margin-top:8px">{esc(name)}, {esc(email)}</p></div>' + (f'<section class="panel alert" role="alert">{esc(error)}</section>' if error else "")
-        + f'<form class="panel gap" method="post" action="{action}"><h2>Connect your phone</h2><p>Scan this with an authenticator app, such as Google Authenticator or 1Password.</p><div class="qr">{qr}</div><p class="soft sm">Can\'t scan it? Enter this key: <strong>{secret}</strong></p>'
-        + field("code", "The 6-digit code it shows", extra="required maxlength=8 inputmode=numeric autocomplete=one-time-code") + "<h2>Choose a password</h2>"
+def warn(error):
+    return f'<section class="panel alert" role="alert">{esc(error)}</section>' if error else ""
+
+
+CODE = field("code", "6-digit code", extra="required maxlength=8 inputmode=numeric autocomplete=one-time-code autofocus")
+
+
+def admin_code(email, ticket, error=""):
+    return page("Check your email", (f'<h1>Check your email</h1>{warn(error)}<form class="panel gap" method="post" action="/club/sign-in"><p>We sent a code to <strong>{esc(email)}</strong>. It works for 10 minutes.</p>'
+        f'<input type="hidden" name="ticket" value="{esc(ticket)}"><input type="hidden" name="email" value="{esc(email)}">{CODE}<button class="main">Sign in</button><p class="soft sm"><a href="/club/sign-in">Start again</a></p></form>'), narrow=True)
+
+
+def confirm_action(what, email, action, fields, ticket, csrf, error="", passphrase=False):
+    """Refunds, deletions and similar finish here, with a code from the admin's email."""
+    hidden = "".join(f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">' for k, v in {**fields, "ticket": ticket, "csrf": csrf}.items())
+    phrase = field("passphrase", "Backup passphrase, at least 16 characters", kind="password", extra="required minlength=16 maxlength=200 autocomplete=new-password") if passphrase else ""
+    return page("Confirm it's you", (f'<h1>Confirm it\'s you</h1>{warn(error)}<form class="panel gap" method="post" action="{esc(action)}"><p><strong>{esc(what)}</strong></p><p class="soft">We sent a code to {esc(email)}. It works once, for 10 minutes, and only for this.</p>'
+        f'{hidden}{phrase}{CODE}<div class="row"><button class="main">Confirm</button><a class="btn" href="/club">Never mind</a></div></form>'), narrow=True, home="/club", nav=admin_nav(csrf))
+
+
+def admin_setup(name, email, action, error=""):
+    return page("Set up your login", (f'<div><h1>Set up your login</h1><p class="soft" style="margin-top:8px">{esc(name)}, {esc(email)}</p></div>{warn(error)}'
+        f'<form class="panel gap" method="post" action="{action}"><h2>Choose a password</h2>'
         + field("password", "At least 12 characters. A few random words work well.", kind="password", extra="required minlength=12 maxlength=200 autocomplete=new-password")
-        + '<button class="main">Finish</button></form>'), narrow=True)
-
-
-def code_field():
-    return field("code", "New code from your phone app", extra="required maxlength=8 inputmode=numeric autocomplete=one-time-code")
+        + '<p class="soft sm">When you sign in, we\'ll also email you a one-time code.</p><button class="main">Finish</button></form>'), narrow=True)
 
 
 def next_payment(p):
@@ -284,7 +303,7 @@ def person(p, payments, csrf, said, now):
     def refund(x):
         if x["status"] != "paid" or x["refunded"]:
             return ""
-        return f'<details><summary class="sm soft">Refund {usd(x["amount"])}</summary><form class="gap" method="post" action="{base}/refund">{hidden}<input type="hidden" name="payment" value="{esc(x["id"])}"><p class="soft sm">This sends the money back. It doesn\'t cancel the membership.</p>{code_field()}<button>Refund {usd(x["amount"])}</button></form></details>'
+        return f'<details><summary class="sm soft">Refund {usd(x["amount"])}</summary><form class="gap" method="post" action="{base}/refund">{hidden}<input type="hidden" name="payment" value="{esc(x["id"])}"><p class="soft sm">This sends the money back. It doesn\'t cancel the membership.</p><button>Refund {usd(x["amount"])}</button></form></details>'
     face = f'<img class="face" src="{base}/photo" alt="">' if p["photo"] else ""
     contact = f'{esc(p["emergency_name"])} {esc(p["emergency_phone"])}'.strip() or "Not added"
     return page(p["name"], (
@@ -292,16 +311,16 @@ def person(p, payments, csrf, said, now):
         f'<div class="two"><div class="col"><section class="panel"><h2>Details</h2><div style="margin-top:12px">{line("Next payment", next_payment({**p, "drops": drops}) or "None")}{line("Pays with", esc(p["card"]) or "Not saved")}{line("Drop-ins paid", drops)}{line("Email", esc(p["email"]))}{line("Phone", esc(p["phone"]) or "Not added")}{line("Emergency contact", contact)}</div>{pause}{stop}</section>'
         f'<form class="panel gap" method="post" action="{base}/notes">{hidden}<h2>To do and notes</h2><label class="check"><input type="checkbox" name="waiver" value="1" {"checked" if p["waiver"] else ""}>Waiver done</label><label class="check"><input type="checkbox" name="spond" value="1" {"checked" if p["spond"] else ""}>Added to Spond</label><label>Private notes<textarea name="notes" maxlength="2000">{esc(p["notes"])}</textarea></label><p class="soft sm">Members can\'t see notes.</p><button class="main">Save</button></form></div>'
         f'<div class="col"><section class="panel"><h2>Payments</h2><div style="margin-top:12px">{payment_lines(payments, manage=refund)}</div></section>'
-        f'<section class="panel"><details><summary>Delete this person\'s details</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This ends any membership right away and erases their profile here. Stripe keeps its payment records.</p>{code_field()}<button>Delete permanently</button></form></details></section></div></div>'), nav=admin_nav(csrf), home="/club")
+        f'<section class="panel"><details><summary>Delete this person\'s details</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This ends any membership right away and erases their profile here. Stripe keeps its payment records.</p><button>Delete permanently</button></form></details></section></div></div>'), nav=admin_nav(csrf), home="/club")
 
 
-def settings(admins, audit, paused, csrf, said, link=""):
+def settings(admins, audit, paused, csrf, said, link="", backup=""):
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     rows = "".join(line(day(a["at"], True) + f", {local(a['at']):%I:%M %p}".replace(" 0", " "), f'{esc(a["who"])}: {esc(a["action"])}') for a in audit) or '<p class="soft">Nothing yet.</p>'
     made = f'<section class="panel good gap"><strong>Send this setup link to them privately. It works once and lasts 24 hours.</strong><input readonly value="{esc(link)}" aria-label="Setup link"></section>' if link else ""
     return page("Settings", (f'<h1>Settings</h1>{notice(said)}{made}<div class="two"><div class="col"><section class="panel gap"><h2>Admins</h2><div>{"".join(line(esc(a["name"]), esc(a["email"])) for a in admins)}</div><p class="soft">Every admin can do everything, including refunds.</p>'
-        f'<details><summary>Add an admin</summary><form class="gap" method="post" action="/club/admins">{hidden}{field("name", "Name")}{field("email", "Email", kind="email", extra="required maxlength=254")}{code_field()}<button class="main">Create setup link</button></form></details></section>'
+        f'<details><summary>Add an admin</summary><form class="gap" method="post" action="/club/admins">{hidden}{field("name", "Name")}{field("email", "Email", kind="email", extra="required maxlength=254")}<button class="main">Create setup link</button></form></details></section>'
         f'<section class="panel gap"><h2>New payments</h2><p>{"Invites and drop-in links are <strong>paused</strong>. Current members are still charged." if paused else "Invites and drop-in links are working."}</p>{button("/club/links", "Turn links back on" if paused else "Pause all links", csrf, state="on" if paused else "off")}</section>'
-        f'<section class="panel gap"><h2>Backup</h2><p class="soft">The server keeps 14 daily copies. Download one now and then, and keep it somewhere else. It opens only with the passphrase you choose, and we can\'t recover that for you.</p><details><summary>Download an encrypted backup</summary><form class="gap" method="post" action="/club/backup">{hidden}{field("passphrase", "Passphrase, at least 16 characters", kind="password", extra="required minlength=16 maxlength=200 autocomplete=new-password")}{code_field()}<button>Download</button></form></details></section>'
-        f'<section class="panel gap"><h2>Emergency</h2><p class="soft">Signs out every member and admin, and pauses all links. Use this if you think someone got in.</p><form class="gap" method="post" action="/club/lockdown">{hidden}{code_field()}<button>Sign everyone out</button></form></section></div>'
+        f'<section class="panel gap"><h2>Backup</h2><p class="soft">The server keeps 14 daily copies. {backup}</p><p class="soft">You can also download one. It opens only with the passphrase you choose, and we can\'t recover that for you.</p><details><summary>Download an encrypted backup</summary><form class="gap" method="post" action="/club/backup">{hidden}<button>Download</button></form></details></section>'
+        f'<section class="panel gap"><h2>Emergency</h2><p class="soft">Signs out every member and admin, and pauses all links. Use this if you think someone got in.</p><form class="gap" method="post" action="/club/lockdown">{hidden}<button>Sign everyone out</button></form></section></div>'
         f'<section class="panel"><h2>Recent changes</h2><div style="margin-top:12px">{rows}</div></section></div>'), nav=admin_nav(csrf), home="/club")

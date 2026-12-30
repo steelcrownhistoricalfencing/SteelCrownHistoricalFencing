@@ -1,9 +1,8 @@
 """Steel Crown memberships: personal links, member accounts and the club dashboard.
 
-TEST MODE ONLY. Off unless MEMBERSHIP_STRIPE_TEST_KEY and MEMBERSHIP_DATA_DIR are
-set. See the README section "Memberships and drop-ins".
+Off unless MEMBERSHIP_DATA_DIR and a Stripe key are set. Test mode by default;
+real payments need every condition in membership_billing.live_problems. See the README section "Memberships and drop-ins".
 """
-import base64
 from datetime import datetime, time as clock_time, timedelta
 from email.message import EmailMessage
 from email.parser import BytesParser
@@ -22,13 +21,12 @@ import time
 from urllib.parse import parse_qs
 
 from PIL import Image, ImageOps
-import segno
 import stripe as stripe_sdk
 
 from checkout import CheckoutError
-from membership_billing import CURRENT, KEY, Billing
+from membership_billing import CURRENT, Billing, is_live, stripe_key, webhook_secret
 import membership_pages as pages
-from membership_store import Store, check_password, hash_password, totp
+from membership_store import Store, check_password, digest, hash_password
 from order_mail import EMAIL, gmail
 from storefront import CONTACT, ORIGIN, SITE
 
@@ -55,7 +53,7 @@ class Membership:
         self._client, self._ready, self._lock, self._ticker = client, None, threading.Lock(), None
 
     def enabled(self):
-        return bool(self.env.get("MEMBERSHIP_DATA_DIR")) and (self._client is not None or bool(KEY.fullmatch(self.env.get("MEMBERSHIP_STRIPE_TEST_KEY", ""))))
+        return bool(self.env.get("MEMBERSHIP_DATA_DIR")) and (self._client is not None or bool(stripe_key(self.env)))
 
     def handles(self, path):
         return self.enabled() and (path == WEBHOOK or bool(ROUTES.fullmatch(path)))
@@ -78,13 +76,15 @@ class Membership:
     def mail_on(self):
         return bool(EMAIL.fullmatch(self.env.get("SHOP_MAIL_USER", "")) and self.env.get("SHOP_MAIL_PASSWORD"))
 
-    def mail(self, to, subject, text):
+    def mail(self, to, subject, text, attachment=None):
         if not self.mail_on():
             return False
         message = EmailMessage()
         message["From"], message["To"] = f'Steel Crown Historical Fencing <{self.env["SHOP_MAIL_USER"]}>', to
-        message["Subject"], message["Reply-To"] = "[TEST] " + " ".join(subject.split()), CONTACT
+        message["Subject"], message["Reply-To"] = ("" if is_live(self.env) else "[TEST] ") + " ".join(subject.split()), CONTACT
         message.set_content(text + "\n\nSteel Crown Historical Fencing\n")
+        if attachment:
+            message.add_attachment(attachment[1], maintype="application", subtype="octet-stream", filename=attachment[0])
         self.send(self.env["SHOP_MAIL_USER"], self.env["SHOP_MAIL_PASSWORD"], message)
         return True
 
@@ -175,14 +175,31 @@ class Membership:
             self.mail_once(f"remind:{p['id']}:{p['period_end']}", p["email"], "Your Steel Crown payment is coming up", f"Hi {p['name'].split()[0]},\n\nYour $60 membership renews on {pages.day(p['period_end'])}. You don't need to do anything.\n\nTo change your card, turn off these reminders or cancel:\n{self.base}/account")
         if self.store.once("backup:" + time.strftime("%Y%m%d", time.gmtime(now))):
             self.store.backup()
+        self.send_backup()
+
+    def send_backup(self):
+        """A weekly encrypted copy to the club's inbox, so losing the server doesn't lose the records."""
+        now, passphrase = self.store.now(), self.env.get("MEMBERSHIP_BACKUP_PASSPHRASE", "")
+        if len(passphrase) < 16 or not self.mail_on() or now - int(self.store.setting("backup_sent") or 0) < 7 * 86400:
+            return
+        data, name = self.store.export(passphrase), f"steel-crown-members-{pages.local(now):%Y-%m-%d}.backup"
+        if len(data) > 17_000_000:
+            LOG.warning("The membership backup is too big to email.")
+            return
+        self.mail(CONTACT, "Weekly membership backup", "This is an encrypted copy of the membership records. It opens only with the backup passphrase.\n\nKeep the newest few and delete older ones.", (name, data))
+        self.store.setting("backup_sent", str(now))
+
+    def backup_note(self):
+        sent = int(self.store.setting("backup_sent") or 0)
+        return (f"The last encrypted copy was emailed to the club on {pages.day(sent, True)}." if sent else "Weekly emailed copies start once the club's email and a backup passphrase are set up.")
 
     def webhook(self, raw, signature):
-        if not self.env.get("MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET"):
+        if not webhook_secret(self.env):
             return 503, {"error": "Membership webhook is not configured."}
         try:
             self.billing.verify_event(raw, signature)
             event = json.loads(raw)
-            if event["livemode"] is not False:
+            if event["livemode"] is not is_live(self.env):
                 raise ValueError
             kind, thing = event["type"], event["data"]["object"]
         except (stripe_sdk.SignatureVerificationError, ValueError, KeyError, TypeError):
@@ -221,7 +238,7 @@ class Request:
 
     # Replies
     def send(self, body, code=200, content="text/html; charset=utf-8", extra=()):
-        data = body.encode() if isinstance(body, str) else body
+        data = body.replace(pages.BANNER, "" if is_live(self.app.env) else pages.TEST_BANNER).encode() if isinstance(body, str) else body
         phrases = {200: "OK", 303: "See Other", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large", 429: "Too Many Requests", 503: "Service Unavailable"}
         headers = [("Content-Type", content), ("Content-Length", str(len(data))), ("Cache-Control", "no-store, private"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
                    ("Referrer-Policy", "same-origin"), ("X-Robots-Tag", "noindex, nofollow"), ("Cross-Origin-Opener-Policy", "same-origin"),
@@ -274,12 +291,33 @@ class Request:
             raise CheckoutError(403, "This page is out of date. Reload it and try again.")
         return (who, session["csrf"]) if who else (None, "")
 
-    def step_up(self, admin):
-        """Refunds, deletions and new admins need a fresh phone code."""
-        if not self.store.allow("code:" + admin["id"], 8, 900):
-            raise CheckoutError(429, "Too many tries. Wait 15 minutes.")
-        if not self.store.check_code(admin["id"], self.fields.get("code", "")):
-            raise CheckoutError(403, "That code didn't work. Each code works once, so wait for a new one and try again.")
+    def send_code(self, admin, subject, why):
+        if not self.store.allow("send-code:" + admin["id"], 10, 900):
+            raise CheckoutError(429, "Too many codes. Wait 15 minutes.")
+        ticket, code = self.store.new_code(subject)
+        try:
+            sent = self.app.mail(admin["email"], "Your Steel Crown code", f"Your code is {code}\n\nIt's for: {why}. It works once, for 10 minutes.\n\nIf this wasn't you, someone knows your password. Change it right away.")
+        except Exception as error:
+            LOG.warning("Membership code email failed (%s).", type(error).__name__)
+            sent = False
+        if not sent:
+            raise CheckoutError(503, "We couldn't email your code. Check that the club's email is connected.")
+        return ticket
+
+    def confirmed(self, admin, csrf, what, passphrase=False):
+        """None once the admin enters an emailed code for exactly this action. Otherwise, the page asking for it."""
+        keep = {k: v for k, v in self.fields.items() if k not in {"csrf", "code", "ticket", "passphrase"}}
+        subject = admin["id"] + ":" + digest(json.dumps([self.path, keep], sort_keys=True))
+        ticket, error = self.fields.get("ticket", ""), ""
+        if ticket:
+            if self.store.use_code(subject, ticket, self.fields.get("code", "")):
+                return None
+            if not self.store.peek_token("code", ticket):
+                raise CheckoutError(403, "That code has expired. Start again.")
+            error = "That code didn't match. Check the newest email."
+        else:
+            ticket = self.send_code(admin, subject, what)
+        return self.send(pages.confirm_action(what, admin["email"], self.path, keep, ticket, csrf, error, passphrase), 403 if error else 200)
 
     def text(self, name, label, limit=100, required=True):
         value = " ".join(self.fields.get(name, "").split())
@@ -550,14 +588,18 @@ class Request:
             return self.settings(csrf, said)
         if page == "admins" and post:
             name, email = self.text("name", "name"), self.email()
-            self.step_up(admin)
+            ask = self.confirmed(admin, csrf, f"Make {name} ({email}) an admin")
+            if ask:
+                return ask
             store.log(who, f"made an admin setup link for {name}")
             return self.settings(csrf, "", f"{self.app.base}/club/setup/{store.new_token('admin', email, name)}")
         if page == "backup" and post:
             passphrase = self.fields.get("passphrase", "")
-            if len(passphrase) < 16:
+            if self.fields.get("ticket") and len(passphrase) < 16:
                 raise CheckoutError(400, "Use at least 16 characters for the backup passphrase.")
-            self.step_up(admin)
+            ask = self.confirmed(admin, csrf, "Download an encrypted backup", passphrase=True)
+            if ask:
+                return ask
             store.log(who, "downloaded an encrypted backup")
             name = f"steel-crown-members-{pages.local(now):%Y-%m-%d}.backup"
             return self.send(store.export(passphrase), content="application/octet-stream", extra=[("Content-Disposition", f'attachment; filename="{name}"')])
@@ -566,7 +608,9 @@ class Request:
             store.log(who, "paused all links" if store.setting("links") == "off" else "turned links back on")
             return self.go("/club/settings?notice=links")
         if page == "lockdown" and post:
-            self.step_up(admin)
+            ask = self.confirmed(admin, csrf, "Sign everyone out and pause all links")
+            if ask:
+                return ask
             store.setting("links", "off")
             store.end_sessions()
             store.log(who, "signed everyone out and paused links")
@@ -575,7 +619,7 @@ class Request:
 
     def settings(self, csrf, said, link=""):
         store = self.store
-        return self.send(pages.settings(store.rows("SELECT name,email FROM admins ORDER BY name"), store.rows("SELECT * FROM audit ORDER BY rowid DESC LIMIT 50"), store.setting("links") == "off", csrf, said, link))
+        return self.send(pages.settings(store.rows("SELECT name,email FROM admins ORDER BY name"), store.rows("SELECT * FROM audit ORDER BY rowid DESC LIMIT 50"), store.setting("links") == "off", csrf, said, link, self.app.backup_note()))
 
     def club_person(self, pid, action, admin, csrf, said):
         store, billing, who = self.store, self.billing, admin["name"]
@@ -608,12 +652,19 @@ class Request:
                 self.app.announce(pid)
             return self.go(back + done)
         if action == "refund":
-            self.step_up(admin)
+            payment = next((p for p in store.payments(pid) if p["id"] == self.fields.get("payment")), None)
+            if not payment:
+                raise CheckoutError(404, "We couldn't find that payment.")
+            ask = self.confirmed(admin, csrf, f"Refund {pages.usd(payment['amount'])} to {person['name']}")
+            if ask:
+                return ask
             billing.refund(person, self.fields.get("payment", ""))
             store.log(who, f"refunded a payment for {person['name']}")
             return self.go(back + "refunded")
         if action == "delete":
-            self.step_up(admin)
+            ask = self.confirmed(admin, csrf, f"Permanently delete {person['name']}'s details")
+            if ask:
+                return ask
             billing.end_now(person)
             store.delete_person(pid)
             store.log(who, "deleted a person's details")
@@ -624,43 +675,39 @@ class Request:
         if self.method == "GET":
             return self.send(pages.admin_sign_in())
         store, email = self.store, self.fields.get("email", "").lower()
+        ticket = self.fields.get("ticket", "")
+        if ticket:
+            admin = store.admin(email, "email")
+            if not (admin and store.use_code("signin:" + admin["id"], ticket, self.fields.get("code", ""))):
+                if store.peek_token("code", ticket):
+                    return self.send(pages.admin_code(email, ticket, "That code didn't match. Check the newest email."), 403)
+                return self.send(pages.admin_sign_in("That code has expired. Please sign in again."), 403)
+            store.log(admin["name"], "signed in")
+            self.set_cookie("admin", store.start_session("admin", admin["id"]), 12 * 3600)
+            return self.go("/club")
         if not (store.allow("club-all", 60, 900) and store.allow("club:" + email, 8, 900)):
             return self.send(pages.admin_sign_in("Too many tries. Wait 15 minutes."), 429)
         admin = store.admin(email, "email")
         right = check_password(self.fields.get("password", "")[:200], admin["password"] if admin else DUMMY)
-        if not (admin and right and store.check_code(admin["id"], self.fields.get("code", ""))):
-            return self.send(pages.admin_sign_in("That email, password or code isn't right. Each code works once."), 403)
-        store.log(admin["name"], "signed in")
-        self.set_cookie("admin", store.start_session("admin", admin["id"]), 12 * 3600)
-        return self.go("/club")
+        if not (admin and right):
+            return self.send(pages.admin_sign_in("That email or password isn't right."), 403)
+        return self.send(pages.admin_code(admin["email"], self.send_code(admin, "signin:" + admin["id"], "signing in to the club dashboard")))
 
     def club_setup(self, token):
         store = self.store
         found = store.peek_token("admin", token)
         if not found:
             raise CheckoutError(404, "This setup link has expired or was already used.")
-        secret = base64.b32encode(hmac.new(store.secret.encode(), b"totp:" + token.encode(), hashlib.sha256).digest()[:20]).decode()
-        def show(error="", code=200):
-            uri = f"otpauth://totp/Steel%20Crown:{found['subject'].replace('@', '%40')}?secret={secret}&issuer=Steel%20Crown"
-            return self.send(pages.admin_setup(found["data"], found["subject"], self.path, secret, segno.make(uri).svg_inline(border=1, omitsize=True), error), code)
         if self.method == "GET":
-            return show()
+            return self.send(pages.admin_setup(found["data"], found["subject"], self.path))
         password = self.fields.get("password", "")
         if not 12 <= len(password) <= 200:
-            return show("Use at least 12 characters for the password.", 400)
-        if not store.allow("setup:" + token, 10, 900):
-            raise CheckoutError(429, "Too many tries. Wait 15 minutes.")
-        step = store.now() // 30
-        code = self.fields.get("code", "").replace(" ", "")
-        if not any(hmac.compare_digest(totp(secret, s).encode(), code.encode()) for s in (step - 1, step, step + 1)):
-            return show("That code didn't match. Try the newest one.", 400)
+            return self.send(pages.admin_setup(found["data"], found["subject"], self.path, "Use at least 12 characters for the password."), 400)
         if not store.use_token("admin", token):
             raise CheckoutError(404, "This setup link was already used.")
-        aid = store.save_admin(found["data"], found["subject"], password, secret)
-        store.check_code(aid, code)
+        store.save_admin(found["data"], found["subject"], password)
         store.log(found["data"], "set up their admin login")
-        self.set_cookie("admin", store.start_session("admin", aid), 12 * 3600)
-        return self.go("/club")
+        return self.go("/club/sign-in")
 
     def people(self):
         drops = {r["person"]: r["n"] for r in self.store.rows("SELECT person, COUNT(*) n FROM payments WHERE kind='drop_in' AND status='paid' AND refunded=0 GROUP BY person")}

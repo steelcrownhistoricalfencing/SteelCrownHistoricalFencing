@@ -1,5 +1,6 @@
-"""Stripe side of memberships. TEST MODE ONLY: live keys and live objects are refused.
+"""Stripe side of memberships.
 
+Test mode by default. Real payments need every condition in `live_problems`.
 Stripe is the source of truth. `sync` copies a person's current membership and
 payments from Stripe, so a missed or repeated webhook can't leave them wrong.
 """
@@ -18,7 +19,8 @@ MARKER = "steel_crown_membership"
 BRANDING = {"display_name": "Steel Crown Historical Fencing", "background_color": "#0c0c0e", "button_color": "#a0394a", "border_style": "rounded",
             "icon": {"type": "url", "url": SITE + "/assets/Logo.png"}}
 KEY = re.compile(r"(rk|sk)_test_[A-Za-z0-9_]{10,}")
-SESSION = re.compile(r"cs_test_[A-Za-z0-9]{10,200}")
+LIVE_KEY = re.compile(r"rk_live_[A-Za-z0-9_]{10,}")
+SESSION = re.compile(r"cs_(test|live)_[A-Za-z0-9]{10,200}")
 CHECKOUT_SECONDS = 1860
 ENDED = {"canceled", "incomplete_expired", "incomplete"}
 CURRENT = {"active", "past_due", "paused", "ending"}
@@ -28,21 +30,53 @@ def plain(thing):
     return thing.to_dict() if hasattr(thing, "to_dict") else thing
 
 
+def is_live(env):
+    return env.get("MEMBERSHIP_MODE", "test") == "live"
+
+
+def live_problems(env):
+    """What still blocks real payments. Names only, never values."""
+    checks = {"MEMBERSHIP_LIVE_APPROVED must be yes": env.get("MEMBERSHIP_LIVE_APPROVED") == "yes",
+              "MEMBERSHIP_SALES_TAX must be not_required": env.get("MEMBERSHIP_SALES_TAX") == "not_required",
+              "MEMBERSHIP_STRIPE_LIVE_KEY must be a restricted live key": bool(LIVE_KEY.fullmatch(env.get("MEMBERSHIP_STRIPE_LIVE_KEY", ""))),
+              "MEMBERSHIP_STRIPE_LIVE_WEBHOOK_SECRET is missing": env.get("MEMBERSHIP_STRIPE_LIVE_WEBHOOK_SECRET", "").startswith("whsec_"),
+              "The club's email must be connected": bool(env.get("SHOP_MAIL_USER") and env.get("SHOP_MAIL_PASSWORD")),
+              "MEMBERSHIP_BACKUP_PASSPHRASE needs 16 or more characters": len(env.get("MEMBERSHIP_BACKUP_PASSPHRASE", "")) >= 16,
+              "The address must use https": env.get("MEMBERSHIP_BASE_URL", "https://").startswith("https://")}
+    return [name for name, fine in checks.items() if not fine]
+
+
+def stripe_key(env):
+    """The key for the current mode, or "" when that mode isn't allowed to run."""
+    if is_live(env):
+        return "" if live_problems(env) else env["MEMBERSHIP_STRIPE_LIVE_KEY"]
+    key = env.get("MEMBERSHIP_STRIPE_TEST_KEY", "")
+    return key if env.get("MEMBERSHIP_MODE", "test") == "test" and KEY.fullmatch(key) else ""
+
+
+def webhook_secret(env):
+    return env.get(f"MEMBERSHIP_STRIPE_{'LIVE' if is_live(env) else 'TEST'}_WEBHOOK_SECRET", "")
+
+
 class Billing:
     def __init__(self, env, store, *, client=None):
         self.env, self.store, self._client = env, store, client
         self._prices = self._portal = None
-        self.paying = threading.Lock()
+        self.paying, self.live = threading.Lock(), is_live(env)
+        # Test and real records must never share a database.
+        mode = "live" if self.live else "test"
+        if (store.setting("mode") or store.setting("mode", mode)) != mode:
+            raise RuntimeError("This membership database belongs to the other payment mode.")
 
     def enabled(self):
-        return self._client is not None or bool(KEY.fullmatch(self.env.get("MEMBERSHIP_STRIPE_TEST_KEY", "")))
+        return self._client is not None or bool(stripe_key(self.env))
 
     @property
     def stripe(self):
         if self._client is None:
             if not self.enabled():
                 raise CheckoutError(503, "Memberships aren't available yet.")
-            self._client = stripe_sdk.StripeClient(self.env["MEMBERSHIP_STRIPE_TEST_KEY"], stripe_version=API_VERSION, max_network_retries=2)
+            self._client = stripe_sdk.StripeClient(stripe_key(self.env), stripe_version=API_VERSION, max_network_retries=2)
         return self._client.v1
 
     # Setup ---------------------------------------------------------------
@@ -53,7 +87,7 @@ class Billing:
             for key, amount, every in ((MONTHLY_KEY, MONTHLY, ("month", 1)), (DROP_IN_KEY, DROP_IN, None)):
                 price = found.get(key) or {}
                 recurring = price.get("recurring")
-                if (price.get("livemode") is not False or price["unit_amount"] != amount or price["currency"] != "usd"
+                if (price.get("livemode") is not self.live or price["unit_amount"] != amount or price["currency"] != "usd"
                         or (recurring and (recurring["interval"], recurring["interval_count"])) != every):
                     raise CheckoutError(503, "Memberships aren't set up yet.")
             self._prices = {key: price["id"] for key, price in found.items()}
@@ -68,7 +102,7 @@ class Billing:
         return self._portal
 
     def set_up(self):
-        """Create whatever is missing in the Stripe test account. Safe to repeat."""
+        """Create whatever is missing in Stripe. Safe to repeat."""
         have = {plain(p)["lookup_key"] for p in self.stripe.prices.list({"lookup_keys": [MONTHLY_KEY, DROP_IN_KEY], "active": True}).data}
         for key, name, amount, extra in ((MONTHLY_KEY, "Steel Crown Monthly Membership", MONTHLY, {"recurring": {"interval": "month"}}),
                                          (DROP_IN_KEY, "Steel Crown Drop-In Class", DROP_IN, {})):
@@ -130,7 +164,7 @@ class Billing:
                           allowed_payment_method_types=["card", "link"], integration_identifier="steel_crown_drop_in_mwbxplcd",
                           payment_intent_data={"description": "Steel Crown drop-in class", "metadata": {MARKER: "drop_in"}, "receipt_email": link["email"]})
         session = plain(self.stripe.checkout.sessions.create(fields))
-        if session["livemode"] is not False:
+        if session["livemode"] is not self.live:
             raise CheckoutError(503, "Stripe returned an unexpected payment page.")
         self.store.run("UPDATE links SET checkout=? WHERE id=?", session["id"], link["id"])
         return session["url"]
@@ -143,7 +177,7 @@ class Billing:
         if link is None:
             raise CheckoutError(404, "We couldn't find that payment.")
         session = plain(self.stripe.checkout.sessions.retrieve(sid))
-        if session["livemode"] is not False or session.get("customer") != link["customer"]:
+        if session["livemode"] is not self.live or session.get("customer") != link["customer"]:
             raise CheckoutError(404, "We couldn't find that payment.")
         if session["status"] != "complete":
             return None, link
@@ -271,4 +305,4 @@ class Billing:
             self.stripe.customers.update(person["customer"], {"email": email})
 
     def verify_event(self, raw, signature):
-        stripe_sdk.WebhookSignature.verify_header(raw.decode(), signature, self.env.get("MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET", "") or "unset", 300)
+        stripe_sdk.WebhookSignature.verify_header(raw.decode(), signature, webhook_secret(self.env) or "unset", 300)
