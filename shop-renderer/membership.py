@@ -89,9 +89,13 @@ class Membership:
         return True
 
     def mail_once(self, key, to, subject, text):
-        if self.store.row("SELECT 1 FROM sent WHERE key=?", key) is None:
-            self.mail(to, subject, text)
-            self.store.once(key)
+        """Claimed before sending, so two messages at once can't both send. Released if sending fails."""
+        if self.store.once(key):
+            try:
+                self.mail(to, subject, text)
+            except Exception:
+                self.store.run("DELETE FROM sent WHERE key=?", key)
+                raise
 
     def _later(self, work, *args):
         """Runs after the reply, so its timing doesn't reveal who has an account."""
@@ -164,8 +168,9 @@ class Membership:
         for p in self.store.rows("SELECT id FROM people WHERE customer IS NOT NULL"):
             try:
                 self.refresh(p["id"])
-            except stripe_sdk.StripeError:
-                continue
+            except Exception as error:
+                # One person's problem must not stop everyone else's check.
+                LOG.warning("Membership check skipped someone (%s).", type(error).__name__)
         for p in self.store.rows("SELECT * FROM people WHERE status='active' AND reminders=1 AND period_end>? AND period_end<=?", now, now + 3 * 86400):
             self.mail_once(f"remind:{p['id']}:{p['period_end']}", p["email"], "Your Steel Crown payment is coming up", f"Hi {p['name'].split()[0]},\n\nYour $60 membership renews on {pages.day(p['period_end'])}. You don't need to do anything.\n\nTo change your card, turn off these reminders or cancel:\n{self.base}/account")
         if self.store.once("backup:" + time.strftime("%Y%m%d", time.gmtime(now))):
@@ -470,6 +475,10 @@ class Request:
             with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
                 if not 0 < image.width * image.height <= 50_000_000:
                     raise ValueError
+                if image.format == "JPEG":
+                    image.draft("RGB", (800, 800))  # Shrinks while reading, so big photos stay cheap.
+                elif image.width * image.height > 16_000_000:
+                    raise ValueError
                 small = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), (400, 400))
             out = io.BytesIO()
             small.save(out, "JPEG", quality=85)
@@ -527,11 +536,9 @@ class Request:
                     raise CheckoutError(503, "The email didn't send. Copy the link instead.")
                 return self.go(f"/club/link/{item}?sent=1")
             if post and action == "cancel":
-                store.run("UPDATE links SET state='canceled' WHERE id=? AND state='open'", item)
-                if link["checkout"]:
-                    session = billing.stripe.checkout.sessions.retrieve(link["checkout"])
-                    if session.status == "open":
-                        billing.stripe.checkout.sessions.expire(link["checkout"])
+                with billing.paying:
+                    billing.close_pages([store.link(item)])
+                    store.run("UPDATE links SET state='canceled' WHERE id=? AND state='open'", item)
                 store.log(who, f"canceled a link for {link['name']}")
                 return self.go("/club?notice=link-canceled")
         if page == "person":
@@ -546,6 +553,14 @@ class Request:
             self.step_up(admin)
             store.log(who, f"made an admin setup link for {name}")
             return self.settings(csrf, "", f"{self.app.base}/club/setup/{store.new_token('admin', email, name)}")
+        if page == "backup" and post:
+            passphrase = self.fields.get("passphrase", "")
+            if len(passphrase) < 16:
+                raise CheckoutError(400, "Use at least 16 characters for the backup passphrase.")
+            self.step_up(admin)
+            store.log(who, "downloaded an encrypted backup")
+            name = f"steel-crown-members-{pages.local(now):%Y-%m-%d}.backup"
+            return self.send(store.export(passphrase), content="application/octet-stream", extra=[("Content-Disposition", f'attachment; filename="{name}"')])
         if page == "links" and post:
             store.setting("links", "off" if self.fields.get("state") == "off" else "on")
             store.log(who, "paused all links" if store.setting("links") == "off" else "turned links back on")

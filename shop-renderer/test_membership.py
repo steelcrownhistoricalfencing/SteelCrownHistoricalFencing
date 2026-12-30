@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import tempfile
+import threading
 import time
 import unittest
 from urllib.parse import urlencode
@@ -14,9 +15,10 @@ from urllib.parse import urlencode
 from PIL import Image
 import stripe
 
+from checkout import CheckoutError
 from membership import WEBHOOK, Membership
 from membership_fake import FakeStripe
-from membership_store import totp
+from membership_store import open_backup, totp
 
 BASE, WHSEC = "https://shop.example", "whsec_fake"
 
@@ -142,6 +144,41 @@ class MembershipTests(unittest.TestCase):
         self.assertEqual(self.fake.db["sessions"][first]["status"], "expired")
         self.fake.complete(second)
         self.assertEqual(b(url, {"name": "Other"}), 409)
+
+    def test_replaced_and_canceled_links_leave_nothing_payable(self):
+        b = Browser(self.app); old = self.invite(); b(old, {"name": "Example Fencer"}); first = b.to.rsplit("/", 1)[1]
+        b(self.invite(), {"name": "Example Fencer"}); second = b.to.rsplit("/", 1)[1]
+        self.assertEqual([self.fake.db["sessions"][s]["status"] for s in (first, second)], ["expired", "open"])
+        stale = self.store.row("SELECT * FROM links WHERE state='replaced'")
+        with self.assertRaises(CheckoutError): self.app.billing.checkout(stale, "Example Fencer", BASE)
+        a = self.admin(); a("/club"); link = self.store.waiting()[0]; self.assertEqual(a.post(f"/club/link/{link['id']}/cancel"), 303)
+        self.assertEqual(self.fake.db["sessions"][second]["status"], "expired")
+
+    def test_two_clicks_at_once_open_one_payment_page(self):
+        url = self.invite(); create = self.fake.v1.checkout.sessions.create
+        self.fake.v1.checkout.sessions.create = lambda f: (time.sleep(.05), create(f))[1]
+        def click(): Browser(self.app)(url, {"name": "Example Fencer"})
+        both = [threading.Thread(target=click) for _ in range(2)]; [t.start() for t in both]; [t.join() for t in both]
+        self.assertEqual(sorted(s["status"] for s in self.fake.db["sessions"].values()), ["expired", "open"])
+
+    def test_failed_email_is_retried(self):
+        self.app.send = lambda *a: (_ for _ in ()).throw(OSError())
+        with self.assertRaises(OSError): self.app.mail_once("k", "a@example.com", "Hi", "Text")
+        self.app.send = lambda u, p, m: self.sent.append(m["Subject"])
+        for _ in range(2): self.app.mail_once("k", "a@example.com", "Hi", "Text")
+        self.assertEqual(self.sent, ["[TEST] Hi"])
+
+    def test_encrypted_backup(self):
+        self.buy(); b = self.admin(); b("/club/settings")
+        self.assertEqual(b.post("/club/backup", passphrase="a long passphrase", code="000000"), 403)
+        b("/club/settings"); body = {"csrf": re.search(r'name="csrf" value="([^"]+)"', b.html)[1], "passphrase": "a long passphrase", "code": self.code()}
+        raw = urlencode(body).encode(); out = {}
+        data = b"".join(self.app.handle({"PATH_INFO": "/club/backup", "REQUEST_METHOD": "POST", "CONTENT_LENGTH": str(len(raw)), "HTTP_ORIGIN": BASE,
+                                         "HTTP_COOKIE": "; ".join(f"{k}={v}" for k, v in b.jar.items()), "wsgi.input": io.BytesIO(raw)}, lambda s, h: out.update(s=s)))
+        self.assertEqual(out["s"], "200 OK"); self.assertNotIn(b"fencer@example.com", data)
+        self.assertIn(b"fencer@example.com", open_backup(data, "a long passphrase"))
+        for bad in ((data, "another passphrase"), (data[:-1] + bytes([data[-1] ^ 1]), "a long passphrase")):
+            with self.assertRaises(Exception): open_backup(*bad)
 
     def test_only_the_paying_browser_is_signed_in(self):
         b, _ = self.buy()
@@ -302,9 +339,9 @@ class MembershipTests(unittest.TestCase):
     def test_second_admin_and_lockdown(self):
         member, _ = self.buy(); b = self.admin(); b("/club/settings")
         self.assertEqual(b.post("/club/admins", name="Cofounder", email="co@example.com", code=self.code()), 200, b.html)
-        path = re.search(r"/club/setup/[\w-]+", b.html)[0]; self.assertEqual(Browser(self.app)(path), 200)
+        path = re.search(r"/club/setup/[\w-]+", b.html)[0]; self.assertEqual(Browser(self.app)(path), 200); setup = path
         b("/club/settings"); self.assertEqual(b.post("/club/lockdown", code=self.code()), 303)
-        self.assertEqual((b("/club"), member("/account")), (303, 303)); self.assertEqual(Browser(self.app)(self.invite()), 404)
+        self.assertEqual((b("/club"), member("/account")), (303, 303)); self.assertEqual((Browser(self.app)(self.invite()), Browser(self.app)(setup)), (404, 404))
 
     # Stripe messages and schedule
     def test_webhooks(self):

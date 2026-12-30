@@ -35,6 +35,7 @@ Registration: December 18, 2026 – April 2, 2027 (ET)
 </div>
 
 <div class="hero-cta" markdown>
+[Try a Free Class](try-a-class.md){ .md-button .md-button--primary }
 [About the Club](About/index.md){ .md-button }
 </div>
 

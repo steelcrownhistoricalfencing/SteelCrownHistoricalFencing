@@ -16,6 +16,9 @@ import struct
 import threading
 import time
 
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+BACKUP_MARK = b"steel-crown-backup-1\n"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people(id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   phone TEXT NOT NULL DEFAULT '', emergency_name TEXT NOT NULL DEFAULT '', emergency_phone TEXT NOT NULL DEFAULT '',
@@ -208,7 +211,8 @@ class Store:
         elif subject:
             self.run("DELETE FROM sessions WHERE role=? AND subject=?", role, subject)
         else:
-            self.run("DELETE FROM sessions"); self.run("DELETE FROM tokens WHERE purpose IN ('signin','email')")
+            self.run("DELETE FROM sessions")
+            self.run("DELETE FROM tokens")
 
     def allow(self, key, limit, seconds):
         """Counts an attempt. False once there are too many."""
@@ -264,3 +268,24 @@ class Store:
         for old in sorted(folder.glob("members-*.sqlite3"))[:-keep]:
             old.unlink()
         return target
+
+    def export(self, passphrase):
+        """The whole database, encrypted so only the passphrase opens it."""
+        salt, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
+        with self.lock, contextlib.closing(sqlite3.connect(self.path)) as source, contextlib.closing(sqlite3.connect(":memory:")) as copy:
+            source.backup(copy)
+            data = copy.serialize()
+        return BACKUP_MARK + salt + nonce + AESGCM(backup_key(passphrase, salt)).encrypt(nonce, data, BACKUP_MARK)
+
+
+def backup_key(passphrase, salt):
+    return hashlib.scrypt(passphrase.encode(), salt=salt, n=2**15, r=8, p=1, maxmem=64 * 1024 * 1024, dklen=32)
+
+
+def open_backup(data, passphrase):
+    """The database bytes from an exported backup. Raises if the passphrase is wrong or the file was changed."""
+    mark = len(BACKUP_MARK)
+    if data[:mark] != BACKUP_MARK:
+        raise ValueError("Not a membership backup")
+    salt, nonce = data[mark:mark + 16], data[mark + 16:mark + 28]
+    return AESGCM(backup_key(passphrase, salt)).decrypt(nonce, data[mark + 28:], BACKUP_MARK)

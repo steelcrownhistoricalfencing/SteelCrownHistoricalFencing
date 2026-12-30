@@ -4,6 +4,7 @@ Stripe is the source of truth. `sync` copies a person's current membership and
 payments from Stripe, so a missed or repeated webhook can't leave them wrong.
 """
 import re
+import threading
 
 import stripe as stripe_sdk
 
@@ -28,6 +29,7 @@ class Billing:
     def __init__(self, env, store, *, client=None):
         self.env, self.store, self._client = env, store, client
         self._prices = self._portal = None
+        self.paying = threading.Lock()
 
     def enabled(self):
         return self._client is not None or bool(KEY.fullmatch(self.env.get("MEMBERSHIP_STRIPE_TEST_KEY", "")))
@@ -80,18 +82,30 @@ class Billing:
 
     # Paying --------------------------------------------------------------
     def checkout(self, link, name, base):
-        """A Stripe payment page for one personal link. Any earlier page for it is closed first."""
+        """A Stripe payment page for one personal link. Only one can be open per person and kind."""
+        with self.paying:
+            link = self.store.link(link["id"])
+            if link["state"] != "open":
+                raise CheckoutError(409, "This link was already used or replaced. Use the newest one we sent you.")
+            return self._checkout(link, name, base)
+
+    def close_pages(self, links):
+        """Close unpaid payment pages, so an old one can't be paid later."""
+        for link in links:
+            if link["checkout"]:
+                old = plain(self.stripe.checkout.sessions.retrieve(link["checkout"]))
+                if old["status"] == "complete":
+                    raise CheckoutError(409, "This has already been paid. Please don't pay again.")
+                if old["status"] == "open":
+                    self.stripe.checkout.sessions.expire(old["id"])
+
+    def _checkout(self, link, name, base):
         person = self.store.person_by("email", link["email"])
         if link["kind"] == "join" and person:
             self.sync(person["id"])
             if self.store.person(person["id"])["status"] in CURRENT:
                 raise CheckoutError(409, "You already have a membership. Sign in to your account to see it.")
-        if link["checkout"]:
-            old = plain(self.stripe.checkout.sessions.retrieve(link["checkout"]))
-            if old["status"] == "complete":
-                raise CheckoutError(409, "This has already been paid. Please don't pay again.")
-            if old["status"] == "open":
-                self.stripe.checkout.sessions.expire(old["id"])
+        self.close_pages(self.store.rows("SELECT * FROM links WHERE kind=? AND email=? AND state!='used' AND checkout IS NOT NULL", link["kind"], link["email"]))
         customer = (person or {}).get("customer") or link["customer"]
         if not customer:
             customer = plain(self.stripe.customers.create({"email": link["email"], "name": name, "metadata": {MARKER: "v1"}},
