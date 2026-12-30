@@ -1,381 +1,680 @@
-"""Memberships and drop-ins through Stripe. TEST MODE ONLY: live keys are refused.
+"""Steel Crown memberships: personal links, member accounts and the club dashboard.
 
-Stripe holds every member, card, payment and retry. This service stores nothing:
-it opens Stripe Checkout, links to Stripe's member portal, and emails the club
-when something needs attention. Off unless MEMBERSHIP_STRIPE_TEST_KEY is set.
+TEST MODE ONLY. Off unless MEMBERSHIP_STRIPE_TEST_KEY and MEMBERSHIP_DATA_DIR are
+set. See the README section "Memberships and drop-ins".
 """
-from collections import deque
-from datetime import datetime, timezone
+import base64
+from datetime import datetime, time as clock_time, timedelta
+from email.message import EmailMessage
+from email.parser import BytesParser
+from http.cookies import SimpleCookie, CookieError
+import csv
+import hashlib
+import hmac
+import io
 import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 from urllib.parse import parse_qs
 
+from PIL import Image, ImageOps
+import segno
 import stripe as stripe_sdk
 
 from checkout import CheckoutError
+from membership_billing import CURRENT, KEY, Billing
+import membership_pages as pages
+from membership_store import Store, check_password, hash_password, totp
 from order_mail import EMAIL, gmail
-from owner_review import esc
-from storefront import CONTACT, CONTACT_LINK, ORIGIN, SITE, page
+from storefront import CONTACT, ORIGIN, SITE
 
-JOIN, DONE, MANAGE = "/membership", "/membership/done", "/membership/manage"
+LOG = logging.getLogger(__name__)
 WEBHOOK = "/api/membership/webhook"
-PATHS = {JOIN, DONE, MANAGE, WEBHOOK}
-API_VERSION = "2026-12-16.endive"
-MONTHLY, DROP_IN = 6000, 2000
-MONTHLY_KEY, DROP_IN_KEY = "steel_crown_monthly_v1", "steel_crown_drop_in_v1"
-MARKER = "steel_crown_membership"
-SESSION = re.compile(r"cs_test_[A-Za-z0-9]{10,200}")
-# Someone who already has one of these must not be signed up and charged twice.
-CURRENT = {"active", "trialing", "past_due", "unpaid", "paused"}
-# A checkout must finish before the 1st's billing time or Stripe refuses it.
-SESSION_SECONDS = 1860
-CUTOFF = 2 * 3600
-PORTAL_SECONDS = 3600
-STARTS_PER_HOUR = 60
-EVENTS = ("customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted",
-          "invoice.payment_failed", "charge.dispute.created", "charge.refunded", "radar.early_fraud_warning.created")
-
-
-def dollars(cents):
-    return f"${cents / 100:,.2f}"
-
-
-def next_first(now):
-    """The next 1st of the month at 12:00 UTC: 7 or 8 AM in Charlotte.
-
-    Midday UTC keeps the charge on the 1st locally in both winter and summer.
-    """
-    day = datetime.fromtimestamp(now, timezone.utc)
-    first = day.replace(day=1, hour=12, minute=0, second=0, microsecond=0)
-    if first.timestamp() <= now:
-        first = first.replace(year=first.year + first.month // 12, month=first.month % 12 + 1)
-    return int(first.timestamp())
-
-
-def first_payment(now):
-    """(billing date, estimated cents due today). The last day of a month is free."""
-    anchor = next_first(now)
-    left = anchor - now
-    if left < 86400:
-        return anchor, 0
-    end = datetime.fromtimestamp(anchor, timezone.utc)
-    start = end.replace(year=end.year - (end.month == 1), month=(end.month - 2) % 12 + 1)
-    return anchor, min(MONTHLY, round(MONTHLY * left / (anchor - start.timestamp())))
-
-
-def show_date(timestamp):
-    day = datetime.fromtimestamp(timestamp, timezone.utc)
-    return f"{day:%B} {day.day}"
+ROUTES = re.compile(r"/(join|drop-in|done|account|club)(/.*)?")
+PHONE = re.compile(r"[0-9+().\- x]{0,30}")
+PHOTO_BYTES = 8 * 1024 * 1024
+NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.",
+           "email-sent": "Check your new email for a confirmation link.", "email": "Your email is changed.", "undo": "Welcome back! Your membership continues as before.",
+           "canceled": "Your membership is canceled. You won't be charged again.", "paid": "Payment received. Thank you!", "welcome": "Welcome to Steel Crown! Your membership is set up.",
+           "drop-in": "You're paid. See you in class!", "processing": "Your bank payment is processing, which can take a few days. Please don't pay again.",
+           "paused": "Payments are paused.", "resumed": "Payments are back on.", "waived": "That payment is waived.", "refunded": "The refund is on its way.",
+           "deleted": "Their details are deleted.", "link-canceled": "That link no longer works.", "refreshed": "Everything matches Stripe.",
+           "links": "Links updated.", "undone": "The cancellation is undone.", "stopped": "Their membership is canceled."}
+# A fixed hash keeps sign-in equally slow when the email is unknown.
+DUMMY = hash_password("not a real password")
 
 
 class Membership:
-    def __init__(self, env=None, *, client=None, send=gmail, clock=time.time):
-        self.env = os.environ if env is None else env
-        self._client, self.send, self.clock = client, send, clock
-        self.lock = threading.Lock()
-        self.starts, self.handled = deque(), deque(maxlen=500)
-        self._prices = self._portal = None
+    def __init__(self, env=None, *, client=None, send=gmail, clock=time.time, background=True, extra_form_hosts=""):
+        self.env, self.send, self.clock = os.environ if env is None else env, send, clock
+        self.background, self.form_hosts = background, extra_form_hosts
+        self._client, self._ready, self._lock, self._ticker = client, None, threading.Lock(), None
 
     def enabled(self):
-        return bool(re.fullmatch(r"(rk|sk)_test_[A-Za-z0-9_]{10,}", self.env.get("MEMBERSHIP_STRIPE_TEST_KEY", "")))
+        return bool(self.env.get("MEMBERSHIP_DATA_DIR")) and (self._client is not None or bool(KEY.fullmatch(self.env.get("MEMBERSHIP_STRIPE_TEST_KEY", ""))))
+
+    def handles(self, path):
+        return self.enabled() and (path == WEBHOOK or bool(ROUTES.fullmatch(path)))
+
+    def _load(self):
+        with self._lock:
+            if self._ready is None:
+                store = Store(self.env["MEMBERSHIP_DATA_DIR"], clock=self.clock)
+                self._ready = store, Billing(self.env, store, client=self._client)
+            return self._ready
+
+    store = property(lambda self: self._load()[0])
+    billing = property(lambda self: self._load()[1])
 
     @property
     def base(self):
         return self.env.get("MEMBERSHIP_BASE_URL", ORIGIN).rstrip("/")
 
-    @property
-    def stripe(self):
-        if not self.enabled():
-            raise CheckoutError(503, "Memberships aren't available yet.")
-        if self._client is None:
-            self._client = stripe_sdk.StripeClient(self.env["MEMBERSHIP_STRIPE_TEST_KEY"],
-                                                   stripe_version=API_VERSION, max_network_retries=2)
-        return self._client.v1
+    # Email -----------------------------------------------------------------
+    def mail_on(self):
+        return bool(EMAIL.fullmatch(self.env.get("SHOP_MAIL_USER", "")) and self.env.get("SHOP_MAIL_PASSWORD"))
 
-    # Setup -------------------------------------------------------------
-    def prices(self):
-        """Price IDs, only if Stripe's amounts match what our page promises."""
-        if self._prices is None:
-            found = {p.lookup_key: p for p in self.stripe.prices.list(
-                {"lookup_keys": [MONTHLY_KEY, DROP_IN_KEY], "active": True}).data}
-            for key, amount, interval in ((MONTHLY_KEY, MONTHLY, "month"), (DROP_IN_KEY, DROP_IN, None)):
-                price = found.get(key)
-                recurring = price and price.recurring
-                if (price is None or price.livemode or price.unit_amount != amount or price.currency != "usd"
-                        or (recurring.interval if recurring else None) != interval
-                        or (recurring and recurring.interval_count != 1)):
-                    raise CheckoutError(503, "Memberships aren't set up yet.")
-            self._prices = {key: price.id for key, price in found.items()}
-        return self._prices
+    def mail(self, to, subject, text):
+        if not self.mail_on():
+            return False
+        message = EmailMessage()
+        message["From"], message["To"] = f'Steel Crown Historical Fencing <{self.env["SHOP_MAIL_USER"]}>', to
+        message["Subject"], message["Reply-To"] = "[TEST] " + " ".join(subject.split()), CONTACT
+        message.set_content(text + "\n\nSteel Crown Historical Fencing\n")
+        self.send(self.env["SHOP_MAIL_USER"], self.env["SHOP_MAIL_PASSWORD"], message)
+        return True
 
-    def portal(self):
-        """Our member portal settings in Stripe: update card, see invoices, cancel at month end."""
-        if self._portal is None:
-            self._portal = next((c for c in self.stripe.billing_portal.configurations.list({"active": True, "limit": 100}).data
-                                 if MARKER in (c.metadata or {})), None)
-            if self._portal is None:
-                raise CheckoutError(503, "Memberships aren't set up yet.")
-        return self._portal
+    def mail_once(self, key, to, subject, text):
+        if self.store.row("SELECT 1 FROM sent WHERE key=?", key) is None:
+            self.mail(to, subject, text)
+            self.store.once(key)
 
-    def set_up(self):
-        """Create whatever is missing in the Stripe test account. Safe to repeat."""
-        existing = {p.lookup_key for p in self.stripe.prices.list({"lookup_keys": [MONTHLY_KEY, DROP_IN_KEY], "active": True}).data}
-        for key, name, amount, extra in (
-                (MONTHLY_KEY, "Steel Crown Monthly Membership", MONTHLY, {"recurring": {"interval": "month"}}),
-                (DROP_IN_KEY, "Steel Crown Drop-In Class", DROP_IN, {})):
-            if key not in existing:
-                self.stripe.prices.create({"currency": "usd", "unit_amount": amount, "lookup_key": key,
-                                           "product_data": {"name": name}, **extra})
+    def _later(self, work, *args):
+        """Runs after the reply, so its timing doesn't reveal who has an account."""
+        def safely():
+            try:
+                work(*args)
+            except Exception as error:
+                LOG.warning("Membership email failed (%s).", type(error).__name__)
+        threading.Thread(target=safely, daemon=True).start() if self.background else safely()
+
+    def link_url(self, link):
+        return f"{self.base}/{link['kind']}/{self.store.link_token(link)}"
+
+    def send_link(self, link):
+        first, until = link["name"].split()[0], pages.day(link["expires"])
+        if link["kind"] == "join":
+            subject, text = "You're invited to join Steel Crown", f"Hi {first},\n\nIt was great having you in class. If you'd like to keep training with us, you can join here. It takes about a minute.\n\n"
+        else:
+            subject, text = "Your Steel Crown drop-in class", f"Hi {first},\n\nWe're looking forward to seeing you. You can pay $20 for your class here, before you come or when you arrive.\n\n"
         try:
-            self.portal()
-        except CheckoutError:
-            self._portal = self.stripe.billing_portal.configurations.create({
-                "business_profile": {"headline": "Steel Crown membership"},
-                "login_page": {"enabled": True}, "metadata": {MARKER: "v1"},
-                "features": {"payment_method_update": {"enabled": True}, "invoice_history": {"enabled": True},
-                             "customer_update": {"enabled": True, "allowed_updates": ["email"]},
-                             "subscription_cancel": {"enabled": True, "mode": "at_period_end"}}})
-        self.prices()
+            return self.mail(link["email"], subject, f"{text}{self.link_url(link)}\n\nThis link is just for you and works until {until}. Questions? Just reply.")
+        except Exception as error:
+            LOG.warning("Membership link email failed (%s).", type(error).__name__)
+            return False
 
-    # Checkout ----------------------------------------------------------
-    def _limit(self):
-        now = self.clock()
-        with self.lock:
-            while self.starts and now - self.starts[0] > 3600:
-                self.starts.popleft()
-            if len(self.starts) >= STARTS_PER_HOUR:
-                raise CheckoutError(429, "Lots of people are signing up right now. Please try again later.")
-            self.starts.append(now)
+    def announce(self, pid):
+        """Emails that follow from someone's current state. Each goes out once."""
+        p = self.store.person(pid)
+        first, sign_in = p["name"].split()[0], self.base + "/account"
+        key = f"{pid}:{p['subscription']}:{p['period_end']}"
+        if p["status"] == "past_due":
+            self.mail_once("failed:" + key, p["email"], "Your Steel Crown payment didn't go through", f"Hi {first},\n\nYour $60 membership payment didn't go through. This is usually an expired card. You can keep training while you sort it out.\n\nSign in to change your card and try again:\n{sign_in}")
+            self.mail_once("failed-club:" + key, CONTACT, f"Payment failed: {p['name']}", f"{p['name']}'s $60 payment didn't go through. Nobody is cut off automatically.\n\n{self.base}/club/person/{pid}")
+        elif p["status"] in {"ending", "ended"}:
+            until = f"You can keep training until {pages.day(p['period_end'])}. " if p["status"] == "ending" else ""
+            self.mail_once(f"canceled:{pid}:{p['subscription']}", p["email"], "Your Steel Crown membership is canceled", f"Hi {first},\n\nYour membership is canceled. {until}You won't be charged again. We hope to see you back sometime.\n\n{sign_in}")
+            self.mail_once(f"canceled-club:{pid}:{p['subscription']}", CONTACT, f"Membership canceled: {p['name']}", f"{p['name']} canceled. {until.replace('You', 'They')}\n\n{self.base}/club/person/{pid}")
 
-    def _current_member(self, email):
-        for customer in self.stripe.customers.list({"email": email, "limit": 100}).data:
-            for sub in self.stripe.subscriptions.list({"customer": customer.id, "status": "all", "limit": 100}).data:
-                if sub.status in CURRENT and MARKER in (sub.metadata or {}):
-                    return True
-        return False
+    def refresh(self, pid):
+        self.billing.sync(pid)
+        self.announce(pid)
 
-    def _session(self, fields):
-        session = self.stripe.checkout.sessions.create({
-            "success_url": self.base + DONE + "?session={CHECKOUT_SESSION_ID}", "cancel_url": self.base + JOIN,
-            "expires_at": int(self.clock()) + SESSION_SECONDS, **fields})
-        if session.livemode or not str(session.url).startswith("https://checkout.stripe.com/"):
-            raise CheckoutError(503, "Stripe returned an unexpected checkout.")
-        return session.url
+    def finish(self, sid):
+        person, link = self.billing.finish(sid)
+        if person:
+            joined = link["kind"] == "join"
+            what = "Your membership is set up." if joined else "Your $20 drop-in is paid."
+            self.mail_once("welcome:" + link["id"], person["email"], "Welcome to Steel Crown" if joined else "You're paid for class",
+                           f"Hi {person['name'].split()[0]},\n\n{what} You can see your payments and update your details here:\n{self.base}/account\n\nIf you haven't signed the waiver yet, please do it before you train:\n{SITE}/Waiver/")
+            self.mail_once("joined-club:" + link["id"], CONTACT, ("New member: " if joined else "Drop-in paid: ") + person["name"],
+                           f"{person['name']} {'joined' if joined else 'paid for a drop-in'}. Check their waiver and Spond.\n\n{self.base}/club/person/{person['id']}")
+        return person, link
 
-    def join(self, name, email):
-        name, email = " ".join(name.split()), email.strip().lower()
-        if not 1 <= len(name) <= 100 or not name.isprintable():
-            raise CheckoutError(400, "Enter the member's name.")
-        if len(email) > 254 or not EMAIL.fullmatch(email):
-            raise CheckoutError(400, "Enter a valid email address.")
-        now = int(self.clock())
-        anchor, due = first_payment(now)
-        if anchor - now < CUTOFF:
-            raise CheckoutError(503, "This month's payments are about to run. Please join after 8 AM today.")
-        if self._current_member(email):
-            raise CheckoutError(409, "That email already has a membership. Use “Manage my membership” to change your card or cancel. "
-                                     "If you're signing up someone else, use their own email.")
-        return self._session({
-            "mode": "subscription", "customer_email": email,
-            "integration_identifier": "steel_crown_membership_qhvztkrw",
-            "line_items": [{"price": self.prices()[MONTHLY_KEY], "quantity": 1}],
-            "metadata": {MARKER: "monthly"},
-            "subscription_data": {"billing_cycle_anchor": anchor,
-                                  "proration_behavior": "create_prorations" if due else "none",
-                                  "description": f"Membership: {name}",
-                                  "metadata": {MARKER: "monthly", "member_name": name}},
-            "custom_text": {"submit": {"message": f"Renews at {dollars(MONTHLY)} on the 1st of every month, starting {show_date(anchor)}, until you cancel."}}})
+    # Scheduled work -----------------------------------------------------------
+    def start(self):
+        """Hourly check with Stripe, payment reminders and a daily backup."""
+        if self._ticker is None and self.enabled():
+            def loop():
+                while True:
+                    try:
+                        self.tick()
+                    except Exception as error:
+                        LOG.warning("Membership check needs a retry (%s).", type(error).__name__)
+                    time.sleep(3600)
+            self._ticker = threading.Thread(target=loop, daemon=True, name="memberships")
+            self._ticker.start()
 
-    def drop_in(self):
-        # Bank payments take days to clear, so they don't suit paying at the door.
-        return self._session({
-            "mode": "payment", "integration_identifier": "steel_crown_drop_in_mwbxplcd",
-            "line_items": [{"price": self.prices()[DROP_IN_KEY], "quantity": 1}],
-            "excluded_payment_method_types": ["us_bank_account"],
-            "metadata": {MARKER: "drop_in"}, "payment_intent_data": {"description": "Drop-in class", "metadata": {MARKER: "drop_in"}},
-            "custom_fields": [{"key": "fencer", "label": {"type": "custom", "custom": "Who is fencing?"}, "type": "text",
-                               "text": {"maximum_length": 100}}]})
+    def tick(self):
+        now = self.store.now()
+        for p in self.store.rows("SELECT id FROM people WHERE customer IS NOT NULL"):
+            try:
+                self.refresh(p["id"])
+            except stripe_sdk.StripeError:
+                continue
+        for p in self.store.rows("SELECT * FROM people WHERE status='active' AND reminders=1 AND period_end>? AND period_end<=?", now, now + 3 * 86400):
+            self.mail_once(f"remind:{p['id']}:{p['period_end']}", p["email"], "Your Steel Crown payment is coming up", f"Hi {p['name'].split()[0]},\n\nYour $60 membership renews on {pages.day(p['period_end'])}. You don't need to do anything.\n\nTo change your card, turn off these reminders or cancel:\n{self.base}/account")
+        if self.store.once("backup:" + time.strftime("%Y%m%d", time.gmtime(now))):
+            self.store.backup()
 
-    def _finished(self, sid):
-        if not SESSION.fullmatch(sid):
-            raise CheckoutError(404, "We couldn't find that payment.")
-        try:
-            session = self.stripe.checkout.sessions.retrieve(sid)
-        except stripe_sdk.InvalidRequestError:
-            raise CheckoutError(404, "We couldn't find that payment.") from None
-        if MARKER not in (session.metadata or {}):
-            raise CheckoutError(404, "We couldn't find that payment.")
-        return session
-
-    def manage(self, sid):
-        """A signed-in portal link, only right after joining. Later visits use Stripe's emailed login."""
-        session = self._finished(sid)
-        if (session.mode != "subscription" or session.status != "complete" or not session.customer
-                or self.clock() - session.created > PORTAL_SECONDS):
-            raise CheckoutError(403, "Please sign in from the membership page.")
-        return self.stripe.billing_portal.sessions.create({"customer": session.customer, "configuration": self.portal().id,
-                                                           "return_url": self.base + JOIN}).url
-
-    # Pages -------------------------------------------------------------
-    def join_page(self):
-        anchor, due = first_payment(int(self.clock()))
-        today = f"about {dollars(due)} today for the rest of this month" if due else "nothing today"
-        login = self.portal().login_page.url
-        return self.page("Train with us", (
-            '<section class="card"><h2>First class</h2><p>Free. No payment needed, just reach out before you come.</p></section>'
-            f'<form class="card" method="post" action="{JOIN}"><h2>Monthly membership · {dollars(MONTHLY)}</h2>'
-            f'<p>You pay {today}, then {dollars(MONTHLY)} automatically on the 1st of each month, starting {show_date(anchor)}. '
-            "Cancel anytime and keep training through the month you paid for.</p>"
-            '<input type="hidden" name="plan" value="monthly">'
-            '<div class="field"><label for="name">Member\'s name</label><input id="name" name="name" autocomplete="name" maxlength="100" required></div>'
-            '<div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" maxlength="254" required></div>'
-            '<button class="button">Join</button><p class="small">Hurt or away? Email us and we\'ll pause your membership.</p></form>'
-            f'<form class="card" id="drop-in" method="post" action="{JOIN}"><h2>Drop-in class · {dollars(DROP_IN)}</h2>'
-            '<p>Pay for one class. Nothing renews.</p><input type="hidden" name="plan" value="drop-in"><button class="button">Pay for a drop-in</button></form>'
-            '<section class="card"><h2>Already a member?</h2><p>Change your card, see past payments or cancel. Stripe will email you a sign-in link.</p>'
-            f'<p><a href="{esc(login)}">Manage my membership</a></p></section>'))
-
-    def done_page(self, sid):
-        session = self._finished(sid)
-        if session.status != "complete":
-            return self.page("Payment not finished", f'<div class="card"><p>You haven\'t been charged.</p><p><a class="button" href="{JOIN}">Try again</a></p></div>')
-        pending = session.payment_status == "unpaid"
-        note = "<p>Your bank payment is still processing, which can take a few days. Please don't pay again.</p>" if pending else ""
-        if session.mode == "payment":
-            return self.page("Payment processing" if pending else "You're paid for today",
-                             f'<div class="card">{note or f"<p>Drop-in class: {dollars(session.amount_total)}. Show this page when you arrive.</p>"}</div>')
-        return self.page("Welcome to Steel Crown", (
-            f'<div class="card"><p>Your membership is set up. {dollars(MONTHLY)} is charged automatically on the 1st of each month.</p>{note}'
-            "<p>Keep signing up for classes in Spond.</p>"
-            f'<form method="post" action="{MANAGE}"><input type="hidden" name="session" value="{esc(sid)}"><button class="button">Manage my membership</button></form></div>'))
-
-    @staticmethod
-    def page(title, body):
-        banner = '<p class="card"><strong>Test version.</strong> No real money moves. Use Stripe\'s test card 4242 4242 4242 4242.</p>'
-        return page(title, banner + body, home=SITE + "/", links=f'<a href="{SITE}/">Back to the website</a>')
-
-    # Club alerts -------------------------------------------------------
     def webhook(self, raw, signature):
-        secret = self.env.get("MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET", "")
-        if not secret:
+        if not self.env.get("MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET"):
             return 503, {"error": "Membership webhook is not configured."}
         try:
-            stripe_sdk.WebhookSignature.verify_header(raw.decode(), signature, secret, 300)
+            self.billing.verify_event(raw, signature)
             event = json.loads(raw)
             if event["livemode"] is not False:
                 raise ValueError
-            kind, thing, event_id = event["type"], event["data"]["object"], event["id"]
-            before = event["data"].get("previous_attributes") or {}
+            kind, thing = event["type"], event["data"]["object"]
         except (stripe_sdk.SignatureVerificationError, ValueError, KeyError, TypeError):
             return 400, {"error": "Invalid webhook."}
-        with self.lock:
-            if event_id in self.handled:
-                return 200, {"received": True}
         try:
-            alert = self.alert(kind, thing, before)
-            if alert:
-                self.notify(*alert)
+            if kind.startswith("checkout.session."):
+                if self.store.row("SELECT 1 FROM links WHERE checkout=?", thing.get("id")):
+                    self.finish(thing["id"])
+            else:
+                person = self.store.person_by("customer", thing.get("id") if kind.startswith("customer.") and thing.get("object") == "customer" else thing.get("customer"))
+                if person:
+                    self.refresh(person["id"])
+                if kind in {"charge.dispute.created", "radar.early_fraud_warning.created"}:
+                    self.mail_once("alert:" + event["id"], CONTACT, "A payment needs your attention in Stripe", "Someone disputed a payment, or a bank reported one as possibly fraudulent. Check it in Stripe before its deadline.")
         except Exception as error:
-            # Stripe delivers it again later. Never log member details.
-            logging.getLogger(__name__).warning("Membership alert will be retried (%s).", type(error).__name__)
+            LOG.warning("Membership webhook will be retried (%s).", type(error).__name__)
             return 503, {"error": "Try again later."}
-        with self.lock:
-            self.handled.append(event_id)
         return 200, {"received": True}
 
-    def _member(self, sub):
-        return MARKER in (sub.get("metadata") or {}) and (sub["metadata"].get("member_name") or "A member")
-
-    def alert(self, kind, thing, before):
-        """(subject, text) when the club should hear about an event, else None."""
-        if kind.startswith("customer.subscription."):
-            who = self._member(thing)
-            if not who:
-                return None
-            if kind.endswith("created"):
-                return f"New member: {who}", f"{who} signed up for the monthly membership. Add them in Spond."
-            if kind.endswith("deleted"):
-                return f"Membership ended: {who}", f"{who}'s membership has ended, and they won't be charged again. Remove them in Spond if they've stopped training."
-            if (before.get("cancel_at_period_end") is False or before.get("cancel_at", 0) is None) and (thing.get("cancel_at_period_end") or thing.get("cancel_at")):
-                return f"Membership canceled: {who}", f"{who} canceled. They've paid through the end of the month and can train until then."
-            return None
-        if kind == "invoice.payment_failed":
-            details = ((thing.get("parent") or {}).get("subscription_details") or {})
-            who = self._member(details)
-            if not who or thing.get("billing_reason") == "subscription_create":
-                return None  # Someone whose first card was declined simply tries again.
-            again = "Stripe will try again by itself." if thing.get("next_payment_attempt") else "Stripe won't try again by itself."
-            return (f"Payment failed: {who}", f"{who}'s {dollars(thing.get('amount_due', 0))} membership payment didn't go through. {again} "
-                    "Nobody is cut off automatically: they can train through the end of the month, then talk to them.")
-        money = {"charge.dispute.created": ("Payment disputed", "Someone asked their bank to reverse a payment. Respond in Stripe before its deadline."),
-                 "radar.early_fraud_warning.created": ("Possible stolen card", "A bank reported a payment as possibly fraudulent. Check it in Stripe and consider refunding it."),
-                 "charge.refunded": ("Payment refunded", "A payment was refunded. Refunding doesn't cancel a membership, so cancel it in Stripe too if you meant to.")}
-        return money.get(kind)
-
-    def notify(self, subject, text):
-        user, password = self.env.get("SHOP_MAIL_USER", ""), self.env.get("SHOP_MAIL_PASSWORD", "")
-        if not (EMAIL.fullmatch(user) and password):
-            return  # Stripe's dashboard still shows everything.
-        from email.message import EmailMessage
-        message = EmailMessage()
-        message["From"], message["To"], message["Subject"] = user, CONTACT, "[TEST] " + " ".join(subject.split())
-        message.set_content(text + "\n\nSee it in Stripe: https://dashboard.stripe.com/test/subscriptions\n")
-        self.send(user, password, message)
-
-    # Requests ----------------------------------------------------------
+    # Requests ---------------------------------------------------------------------
     def handle(self, environ, start_response):
-        def respond(code, body="", extra=(), content="text/html; charset=utf-8"):
-            data = body.encode()
-            phrases = {200: "OK", 303: "See Other", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
-                       405: "Method Not Allowed", 409: "Conflict", 429: "Too Many Requests", 503: "Service Unavailable"}
-            start_response(f"{code} {phrases[code]}", [("Content-Type", content), ("Content-Length", str(len(data))),
-                ("Cache-Control", "no-store, private"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
-                ("Referrer-Policy", "same-origin"), ("X-Robots-Tag", "noindex, nofollow"),
-                # Browsers also apply form-action to where a form redirects.
-                ("Content-Security-Policy", f"default-src 'none'; img-src {SITE}; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; "
-                                            "form-action 'self' https://checkout.stripe.com https://billing.stripe.com"), *extra])
-            return [data]
-        def sorry(code, text):
-            return respond(code, self.page("That didn't work", f'<div class="card"><p>{esc(text)}</p><p><a class="button" href="{JOIN}">Back to memberships</a></p>'
-                                                              f"<p>Need help? Email {CONTACT_LINK}.</p></div>"))
-        method, path = environ.get("REQUEST_METHOD"), environ.get("PATH_INFO")
+        return Request(self, environ, start_response).reply()
+
+
+class Request:
+    def __init__(self, app, environ, start_response):
+        self.app, self.store, self.billing, self.environ, self.start_response = app, app.store, app.billing, environ, start_response
+        self.method, self.path = environ.get("REQUEST_METHOD", "GET"), environ.get("PATH_INFO", "").rstrip("/") or "/"
+        self.query = {k: v[0] for k, v in parse_qs(environ.get("QUERY_STRING", "")[:2048], max_num_fields=8).items()}
+        self.cookies, self.nonce, self.fields, self.files = [], secrets.token_urlsafe(18), {}, {}
+        self.secure = app.base.startswith("https://")
         try:
-            length = int(environ.get("CONTENT_LENGTH") or 0)
-            if path == WEBHOOK:
-                if method != "POST" or not 0 < length <= 256 * 1024:
-                    return respond(400, '{"error":"Invalid webhook."}', content="application/json")
-                code, data = self.webhook(environ["wsgi.input"].read(length), environ.get("HTTP_STRIPE_SIGNATURE", ""))
-                return respond(code, json.dumps(data), content="application/json")
-            if method == "GET" and path == JOIN:
-                return respond(200, self.join_page())
-            if method == "GET" and path == DONE:
-                query = parse_qs(environ.get("QUERY_STRING", "")[:1024], max_num_fields=4)
-                return respond(200, self.done_page(query.get("session", [""])[0]))
-            if method != "POST" or path == DONE:
-                return sorry(405, "Please start from the membership page.")
-            if environ.get("HTTP_ORIGIN") != self.base:
-                raise CheckoutError(403, "Please start from the membership page.")
-            if not 0 < length <= 4096:
-                raise CheckoutError(400, "Please fill in the form again.")
-            fields = {k: v[0] for k, v in parse_qs(environ["wsgi.input"].read(length).decode(), max_num_fields=4).items()}
-            self._limit()
-            if path == MANAGE:
-                url = self.manage(fields.get("session", ""))
-            elif fields.get("plan") == "monthly":
-                url = self.join(fields.get("name", ""), fields.get("email", ""))
-            elif fields.get("plan") == "drop-in":
-                url = self.drop_in()
-            else:
-                raise CheckoutError(400, "Please choose a plan.")
-            return respond(303, extra=[("Location", url)])
-        except CheckoutError as e:
-            return sorry(e.code, e.message)
+            self.jar = {k: v.value for k, v in SimpleCookie(environ.get("HTTP_COOKIE", "")[:4096]).items()}
+        except CookieError:
+            self.jar = {}
+
+    # Replies
+    def send(self, body, code=200, content="text/html; charset=utf-8", extra=()):
+        data = body.encode() if isinstance(body, str) else body
+        phrases = {200: "OK", 303: "See Other", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 413: "Payload Too Large", 429: "Too Many Requests", 503: "Service Unavailable"}
+        headers = [("Content-Type", content), ("Content-Length", str(len(data))), ("Cache-Control", "no-store, private"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
+                   ("Referrer-Policy", "same-origin"), ("X-Robots-Tag", "noindex, nofollow"), ("Cross-Origin-Opener-Policy", "same-origin"),
+                   # Browsers also apply form-action to where a form redirects.
+                   ("Content-Security-Policy", f"default-src 'none'; img-src 'self' {SITE}; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; manifest-src 'self'; script-src 'nonce-{self.nonce}'; "
+                                               f"base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://checkout.stripe.com https://billing.stripe.com {self.app.form_hosts}".strip()), *extra]
+        if self.secure:
+            headers.append(("Strict-Transport-Security", "max-age=31536000"))
+        self.start_response(f"{code} {phrases[code]}", headers + [("Set-Cookie", c) for c in self.cookies])
+        return [data]
+
+    def go(self, url):
+        return self.send("", 303, extra=[("Location", url)])
+
+    def cookie_name(self, name):
+        return ("__Host-" if self.secure else "") + "sc_" + name
+
+    def set_cookie(self, name, value, age):
+        self.cookies.append(f"{self.cookie_name(name)}={value}; Path=/; Max-Age={age}; HttpOnly; SameSite=Lax" + ("; Secure" if self.secure else ""))
+
+    def get_cookie(self, name):
+        return self.jar.get(self.cookie_name(name), "")
+
+    # Checks
+    def read(self):
+        if self.environ.get("HTTP_ORIGIN") != self.app.base:
+            raise CheckoutError(403, "Please open the page again and retry.")
+        length, kind = int(self.environ.get("CONTENT_LENGTH") or 0), self.environ.get("CONTENT_TYPE", "")
+        upload = self.path == "/account/photo"
+        if not 0 <= length <= (PHOTO_BYTES + 4096 if upload else 16384):
+            raise CheckoutError(413, "That photo is too big. Choose one under 8 MB." if upload else "That was too long.")
+        raw = self.environ["wsgi.input"].read(length)
+        if upload:
+            if not kind.startswith("multipart/form-data"):
+                raise CheckoutError(400, "Choose a photo first.")
+            form = BytesParser().parsebytes(b"Content-Type: " + kind.encode("latin-1") + b"\r\n\r\n" + raw)
+            for part in form.get_payload() if form.is_multipart() else []:
+                name = part.get_param("name", header="content-disposition")
+                if name == "photo":
+                    self.files[name] = part.get_payload(decode=True) or b""
+                elif name:
+                    self.fields[name] = (part.get_payload(decode=True) or b"").decode()
+        else:
+            self.fields = {k: v[0].strip() for k, v in parse_qs(raw.decode(), max_num_fields=20, keep_blank_values=True).items()}
+
+    def signed_in(self, role):
+        session = self.store.session(role, self.get_cookie(role))
+        who = session and (self.store.person(session["subject"]) if role == "member" else self.store.admin(session["subject"]))
+        if who and self.method == "POST" and not hmac.compare_digest(self.fields.get("csrf", "").encode(), session["csrf"].encode()):
+            raise CheckoutError(403, "This page is out of date. Reload it and try again.")
+        return (who, session["csrf"]) if who else (None, "")
+
+    def step_up(self, admin):
+        """Refunds, deletions and new admins need a fresh phone code."""
+        if not self.store.allow("code:" + admin["id"], 8, 900):
+            raise CheckoutError(429, "Too many tries. Wait 15 minutes.")
+        if not self.store.check_code(admin["id"], self.fields.get("code", "")):
+            raise CheckoutError(403, "That code didn't work. Each code works once, so wait for a new one and try again.")
+
+    def text(self, name, label, limit=100, required=True):
+        value = " ".join(self.fields.get(name, "").split())
+        if (required and not value) or len(value) > limit or not value.isprintable():
+            raise CheckoutError(400, f"Please check the {label}.")
+        return value
+
+    def email(self, name="email"):
+        value = self.fields.get(name, "").strip().lower()
+        if len(value) > 254 or not EMAIL.fullmatch(value):
+            raise CheckoutError(400, "Please enter a valid email address.")
+        return value
+
+    def date(self, name, longest):
+        """A chosen day, at 11 AM or noon in Charlotte."""
+        try:
+            chosen = datetime.strptime(self.fields.get(name, ""), "%Y-%m-%d").date()
         except ValueError:
-            return sorry(400, "Please fill in the form again.")
+            raise CheckoutError(400, "Please choose a date.") from None
+        today = pages.local(self.store.now()).date()
+        if not today < chosen <= today + timedelta(days=longest):
+            raise CheckoutError(400, f"Choose a date from tomorrow up to {longest} days from now.")
+        return int(datetime.combine(chosen, clock_time(12), pages.CLUB_TIME).timestamp())
+
+    def reply(self):
+        try:
+            if self.path == WEBHOOK:
+                length = int(self.environ.get("CONTENT_LENGTH") or 0)
+                code, data = self.app.webhook(self.environ["wsgi.input"].read(length), self.environ.get("HTTP_STRIPE_SIGNATURE", "")) if self.method == "POST" and 0 < length <= 262144 else (400, {"error": "Invalid webhook."})
+                return self.send(json.dumps(data), code, "application/json")
+            if self.method not in {"GET", "POST"}:
+                raise CheckoutError(405, "That isn't supported.")
+            if self.method == "POST":
+                self.read()
+            area, *rest = self.path.strip("/").split("/")
+            return {"join": self.personal, "drop-in": self.personal, "done": self.done, "account": self.account, "club": self.club}[area](*rest)
+        except CheckoutError as e:
+            home = "/club" if self.path.startswith("/club") else "/account"
+            return self.send(pages.message("That didn't work", e.message, f'<p><a class="btn" href="{home}">Go back</a></p>'), e.code)
+        except (ValueError, TypeError):
+            return self.send(pages.message("That didn't work", "Please go back and check what you entered."), 400)
+        except stripe_sdk.StripeError as error:
+            LOG.warning("Membership request couldn't reach Stripe (%s).", type(error).__name__)
+            return self.send(pages.message("We couldn't reach Stripe", "Please try again in a minute. If you were paying, check your account before you pay again."), 503)
         except Exception as error:
-            logging.getLogger(__name__).warning("Membership request failed (%s).", type(error).__name__)
-            return sorry(503, "We couldn't reach Stripe. You haven't been charged. Please try again in a minute.")
+            LOG.warning("Membership request failed (%s).", type(error).__name__)
+            return self.send(pages.message("Something went wrong", "Please try again in a minute. If you were paying, check your account before you pay again."), 503)
+
+    # Personal links
+    def pay_proof(self, link):
+        return link["id"] + "." + hmac.new(self.store.secret.encode(), b"pay:" + link["id"].encode(), hashlib.sha256).hexdigest()
+
+    def personal(self, token="", *extra):
+        kind = self.path.strip("/").split("/")[0]
+        link = None if extra or self.store.setting("links") == "off" else self.store.open_link(kind, token)
+        if link is None:
+            return self.send(pages.try_a_class(), 200 if not token else 404)
+        if self.method == "GET":
+            return self.send(pages.join(link, self.path, self.store.now()) if kind == "join" else pages.drop_in(link, self.path))
+        if not self.store.allow("pay:" + link["id"], 10, 3600):
+            raise CheckoutError(429, "Too many tries. Please wait an hour or email us.")
+        url = self.billing.checkout(link, self.text("name", "name"), self.app.base)
+        self.set_cookie("pay", self.pay_proof(link), 3600)
+        return self.go(url)
+
+    def done(self):
+        person, link = self.app.finish(self.query.get("session", ""))
+        if person is None:
+            return self.send(pages.message("You haven't paid yet", "Nothing was charged.", f'<p><a class="btn main" href="{self.app.link_url(link)}">Try again</a></p>'))
+        # Only the browser that opened the personal link is signed in, and only once.
+        if hmac.compare_digest(self.get_cookie("pay").encode(), self.pay_proof(link).encode()) and self.store.once("signed-in:" + link["id"]):
+            self.set_cookie("member", self.store.start_session("member", person["id"]), 30 * 86400)
+            self.set_cookie("pay", "", 0)
+        pending = any(p["status"] == "pending" for p in self.store.payments(person["id"]))
+        return self.go("/account?notice=" + ("processing" if pending else "welcome" if link["kind"] == "join" else "drop-in"))
+
+    # Member account
+    def account(self, page="", token="", *extra):
+        post, store, billing = self.method == "POST", self.store, self.billing
+        if extra:
+            raise CheckoutError(404, "That page doesn't exist.")
+        if page == "app.webmanifest":
+            return self.send(json.dumps({"name": "Steel Crown", "short_name": "Steel Crown", "start_url": "/account", "scope": "/", "display": "standalone", "background_color": "#0c0c0e", "theme_color": "#000000",
+                                         "icons": [{"src": pages.LOGO, "sizes": "1254x1254", "type": "image/png"}]}), content="application/manifest+json")
+        if page == "sign-in":
+            return self.sign_in(token)
+        if page == "email" and token:
+            found = store.peek_token("email", token)
+            if not found:
+                raise CheckoutError(404, "This link has expired or was already used.")
+            if not post:
+                return self.send(pages.confirm("Confirm your new email", f"Use {found['data']} to sign in from now on?", self.path, "Confirm"))
+            found = store.use_token("email", token)
+            person = found and store.person(found["subject"])
+            if not person or store.person_by("email", found["data"]):
+                raise CheckoutError(409, "That email can't be used.")
+            billing.change_email(person, found["data"])
+            store.update(person["id"], email=found["data"])
+            store.end_sessions("member", person["id"])
+            self.app._later(self.app.mail, person["email"], "Your Steel Crown email was changed", "Your sign-in email was changed. If this wasn't you, reply to this email right away.")
+            return self.send(pages.message("Your email is changed", "Sign in again with your new email.", '<p><a class="btn main" href="/account/sign-in">Sign in</a></p>'))
+        person, csrf = self.signed_in("member")
+        if not person:
+            return self.go("/account/sign-in")
+        pid = person["id"]
+        if token:
+            raise CheckoutError(404, "That page doesn't exist.")
+        if not post:
+            if not page:
+                link = next((l for l in store.waiting() if l["kind"] == "drop-in" and l["email"].lower() == person["email"].lower()), None)
+                if self.query.get("notice") == "card":
+                    billing.sync(pid)
+                    person = store.person(pid)
+                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(self.query.get("notice"), ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now()))
+            if page == "profile":
+                return self.send(pages.profile(person, csrf, NOTICES.get(self.query.get("notice"), "")))
+            if page == "cancel" and person["status"] in {"active", "past_due", "paused"}:
+                return self.send(pages.cancel(person, csrf))
+            if page == "photo" and person["photo"]:
+                return self.send(person["photo"], content="image/jpeg")
+            return self.go("/account")
+        if not store.allow("change:" + pid, 60, 3600):
+            raise CheckoutError(429, "Too many changes. Please wait a little while.")
+        if page == "sign-out":
+            store.end_sessions(token=self.get_cookie("member"))
+            self.set_cookie("member", "", 0)
+            return self.go("/account/sign-in")
+        if page == "card":
+            return self.go(billing.card_page(person, self.app.base))
+        if page == "pay-now":
+            billing.pay_now(person)
+            return self.go("/account?notice=paid")
+        if page == "cancel":
+            billing.cancel(person)
+            self.app.announce(pid)
+            return self.go("/account?notice=canceled")
+        if page == "undo":
+            billing.undo_cancel(person)
+            store.run("DELETE FROM sent WHERE key IN (?,?)", *(f"{k}:{pid}:{person['subscription']}" for k in ("canceled", "canceled-club")))
+            return self.go("/account?notice=undo")
+        if page == "profile":
+            phones = {k: self.fields.get(k, "") for k in ("phone", "emergency_phone")}
+            if not all(PHONE.fullmatch(v) for v in phones.values()):
+                raise CheckoutError(400, "Please check the phone numbers.")
+            store.update(pid, name=self.text("name", "name"), emergency_name=self.text("emergency_name", "emergency contact", required=False), reminders=int(self.fields.get("reminders") == "1"), **phones)
+            return self.go("/account/profile?notice=saved")
+        if page == "photo":
+            store.update(pid, photo=self.photo(self.files.get("photo", b"")))
+            return self.go("/account/profile?notice=photo")
+        if page == "photo-remove":
+            store.update(pid, photo=None)
+            return self.go("/account/profile?notice=photo-removed")
+        if page == "email":
+            email = self.email()
+            if not self.app.mail_on():
+                raise CheckoutError(503, "Email isn't connected yet, so this can't be changed right now.")
+            if not store.allow("email:" + pid, 3, 3600):
+                raise CheckoutError(429, "Please wait an hour before trying again.")
+            if not store.person_by("email", email):
+                link = f"{self.app.base}/account/email/{store.new_token('email', pid, email)}"
+                self.app._later(self.app.mail, email, "Confirm your new email", f"Use this link to confirm your new Steel Crown sign-in email. It works for one hour.\n\n{link}")
+            return self.go("/account/profile?notice=email-sent")
+        raise CheckoutError(404, "That page doesn't exist.")
+
+    def sign_in(self, token):
+        store = self.store
+        if token:
+            if not store.peek_token("signin", token):
+                raise CheckoutError(404, "This sign-in link has expired or was already used. Please ask for a new one.")
+            if self.method == "GET":
+                return self.send(pages.confirm("Sign in", "Continue to your Steel Crown account.", self.path, "Sign in"))
+            found = store.use_token("signin", token)
+            if not found or not store.person(found["subject"]):
+                raise CheckoutError(404, "This sign-in link was already used. Please ask for a new one.")
+            self.set_cookie("member", store.start_session("member", found["subject"]), 30 * 86400)
+            return self.go("/account")
+        if self.method == "GET":
+            return self.send(pages.sign_in())
+        email = self.email()
+        if store.allow("signin-all", 200, 3600) and store.allow("signin:" + email, 4, 3600):
+            def work():
+                person = store.person_by("email", email)
+                if person:
+                    link = f"{self.app.base}/account/sign-in/{store.new_token('signin', person['id'])}"
+                    self.app.mail(person["email"], "Your Steel Crown sign-in link", f"Hi {person['name'].split()[0]},\n\nUse this link to sign in. It works once, for 15 minutes.\n\n{link}\n\nIf you didn't ask for this, you can ignore it.")
+            self.app._later(work)
+        return self.send(pages.sign_in(sent=True))
+
+    @staticmethod
+    def photo(data):
+        """Re-encoded, so hidden location data and anything that isn't a picture is dropped."""
+        try:
+            with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+                if not 0 < image.width * image.height <= 50_000_000:
+                    raise ValueError
+                small = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), (400, 400))
+            out = io.BytesIO()
+            small.save(out, "JPEG", quality=85)
+            return out.getvalue()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            raise CheckoutError(400, "That file isn't a photo we can use. Try a JPEG or PNG.") from None
+
+    # Club dashboard
+    def club(self, page="", item="", action="", *extra):
+        post, store, billing = self.method == "POST", self.store, self.billing
+        if extra:
+            raise CheckoutError(404, "That page doesn't exist.")
+        if page == "sign-in":
+            return self.club_sign_in()
+        if page == "setup":
+            return self.club_setup(item)
+        admin, csrf = self.signed_in("admin")
+        if not admin:
+            return self.go("/club/sign-in")
+        said, who, now = NOTICES.get(self.query.get("notice"), ""), admin["name"], store.now()
+        if page == "sign-out" and post:
+            store.end_sessions(token=self.get_cookie("admin"))
+            self.set_cookie("admin", "", 0)
+            return self.go("/club/sign-in")
+        if page == "" and not post:
+            pick = self.query.get("show", "all")
+            return self.send(pages.dashboard(self.people(), self.months(), store.waiting(), csrf, said, self.query.get("q", "")[:100], pick if pick in dict(pages.FILTERS) else "all", now, self.app.mail_on()))
+        if page == "refresh" and post:
+            for p in store.rows("SELECT id FROM people WHERE customer IS NOT NULL"):
+                self.app.refresh(p["id"])
+            return self.go("/club?notice=refreshed")
+        if page == "new" and item in {"join", "drop-in"}:
+            if not post:
+                known = store.person(self.query.get("person", "")) or {"name": "", "email": ""}
+                today = pages.local(now).date()
+                return self.send(pages.new_link(item, csrf, known["name"], known["email"], (today + timedelta(days=1), today + timedelta(days=28))))
+            if store.setting("links") == "off":
+                raise CheckoutError(409, "Links are paused. Turn them back on in Settings.")
+            email, known = self.email(), store.person_by("email", self.email())
+            if known and known["status"] in CURRENT:
+                raise CheckoutError(409, f"{known['name']} already has a membership.")
+            first = self.date("first_payment", 28) if item == "join" and self.fields.get("first_payment") else None
+            link = store.new_link(item, self.text("name", "name"), email, first)
+            store.log(who, f"made a {'membership invite' if item == 'join' else 'drop-in link'} for {link['name']}")
+            self.app.send_link(link)
+            return self.go(f"/club/link/{link['id']}" + ("?sent=1" if self.app.mail_on() else ""))
+        if page == "link":
+            link = store.link(item)
+            if not link or link["state"] != "open" or link["expires"] <= now:
+                raise CheckoutError(404, "That link has been used, canceled or has expired.")
+            if not post and not action:
+                return self.send(pages.show_link(link, self.app.link_url(link), csrf, self.query.get("sent") == "1", self.nonce))
+            if post and action == "resend":
+                if not self.app.send_link(link):
+                    raise CheckoutError(503, "The email didn't send. Copy the link instead.")
+                return self.go(f"/club/link/{item}?sent=1")
+            if post and action == "cancel":
+                store.run("UPDATE links SET state='canceled' WHERE id=? AND state='open'", item)
+                if link["checkout"]:
+                    session = billing.stripe.checkout.sessions.retrieve(link["checkout"])
+                    if session.status == "open":
+                        billing.stripe.checkout.sessions.expire(link["checkout"])
+                store.log(who, f"canceled a link for {link['name']}")
+                return self.go("/club?notice=link-canceled")
+        if page == "person":
+            return self.club_person(item, action, admin, csrf, said)
+        if page in {"people.csv", "payments.csv"} and not post:
+            store.log(who, f"downloaded {page.split('.')[0]}")
+            return self.export(page)
+        if page == "settings" and not post:
+            return self.settings(csrf, said)
+        if page == "admins" and post:
+            name, email = self.text("name", "name"), self.email()
+            self.step_up(admin)
+            store.log(who, f"made an admin setup link for {name}")
+            return self.settings(csrf, "", f"{self.app.base}/club/setup/{store.new_token('admin', email, name)}")
+        if page == "links" and post:
+            store.setting("links", "off" if self.fields.get("state") == "off" else "on")
+            store.log(who, "paused all links" if store.setting("links") == "off" else "turned links back on")
+            return self.go("/club/settings?notice=links")
+        if page == "lockdown" and post:
+            self.step_up(admin)
+            store.setting("links", "off")
+            store.end_sessions()
+            store.log(who, "signed everyone out and paused links")
+            return self.go("/club/sign-in")
+        raise CheckoutError(404, "That page doesn't exist.")
+
+    def settings(self, csrf, said, link=""):
+        store = self.store
+        return self.send(pages.settings(store.rows("SELECT name,email FROM admins ORDER BY name"), store.rows("SELECT * FROM audit ORDER BY rowid DESC LIMIT 50"), store.setting("links") == "off", csrf, said, link))
+
+    def club_person(self, pid, action, admin, csrf, said):
+        store, billing, who = self.store, self.billing, admin["name"]
+        person = store.person(pid)
+        if not person:
+            raise CheckoutError(404, "We couldn't find that person.")
+        if self.method == "GET":
+            if action == "photo" and person["photo"]:
+                return self.send(person["photo"], content="image/jpeg")
+            if action:
+                raise CheckoutError(404, "That page doesn't exist.")
+            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now()))
+        back = f"/club/person/{pid}?notice="
+        if action == "notes":
+            notes = self.fields.get("notes", "").replace("\r\n", "\n")[:2000]
+            store.update(pid, notes=notes, waiver=int(self.fields.get("waiver") == "1"), spond=int(self.fields.get("spond") == "1"))
+            return self.go(back + "saved")
+        if action == "pause":
+            until = self.date("until", 365)
+            billing.pause(person, until)
+            store.log(who, f"paused {person['name']} until {pages.day(until, True)}")
+            return self.go(back + "paused")
+        simple = {"resume": (billing.resume, "resumed payments for", "resumed"), "undo": (billing.undo_cancel, "undid the cancellation for", "undone"),
+                  "waive": (billing.waive, "waived a payment for", "waived"), "cancel": (billing.cancel, "canceled the membership of", "stopped")}
+        if action in simple:
+            work, words, done = simple[action]
+            work(person)
+            store.log(who, f"{words} {person['name']}")
+            if action == "cancel":
+                self.app.announce(pid)
+            return self.go(back + done)
+        if action == "refund":
+            self.step_up(admin)
+            billing.refund(person, self.fields.get("payment", ""))
+            store.log(who, f"refunded a payment for {person['name']}")
+            return self.go(back + "refunded")
+        if action == "delete":
+            self.step_up(admin)
+            billing.end_now(person)
+            store.delete_person(pid)
+            store.log(who, "deleted a person's details")
+            return self.go("/club?notice=deleted")
+        raise CheckoutError(404, "That page doesn't exist.")
+
+    def club_sign_in(self):
+        if self.method == "GET":
+            return self.send(pages.admin_sign_in())
+        store, email = self.store, self.fields.get("email", "").lower()
+        if not (store.allow("club-all", 60, 900) and store.allow("club:" + email, 8, 900)):
+            return self.send(pages.admin_sign_in("Too many tries. Wait 15 minutes."), 429)
+        admin = store.admin(email, "email")
+        right = check_password(self.fields.get("password", "")[:200], admin["password"] if admin else DUMMY)
+        if not (admin and right and store.check_code(admin["id"], self.fields.get("code", ""))):
+            return self.send(pages.admin_sign_in("That email, password or code isn't right. Each code works once."), 403)
+        store.log(admin["name"], "signed in")
+        self.set_cookie("admin", store.start_session("admin", admin["id"]), 12 * 3600)
+        return self.go("/club")
+
+    def club_setup(self, token):
+        store = self.store
+        found = store.peek_token("admin", token)
+        if not found:
+            raise CheckoutError(404, "This setup link has expired or was already used.")
+        secret = base64.b32encode(hmac.new(store.secret.encode(), b"totp:" + token.encode(), hashlib.sha256).digest()[:20]).decode()
+        def show(error="", code=200):
+            uri = f"otpauth://totp/Steel%20Crown:{found['subject'].replace('@', '%40')}?secret={secret}&issuer=Steel%20Crown"
+            return self.send(pages.admin_setup(found["data"], found["subject"], self.path, secret, segno.make(uri).svg_inline(border=1, omitsize=True), error), code)
+        if self.method == "GET":
+            return show()
+        password = self.fields.get("password", "")
+        if not 12 <= len(password) <= 200:
+            return show("Use at least 12 characters for the password.", 400)
+        if not store.allow("setup:" + token, 10, 900):
+            raise CheckoutError(429, "Too many tries. Wait 15 minutes.")
+        step = store.now() // 30
+        code = self.fields.get("code", "").replace(" ", "")
+        if not any(hmac.compare_digest(totp(secret, s).encode(), code.encode()) for s in (step - 1, step, step + 1)):
+            return show("That code didn't match. Try the newest one.", 400)
+        if not store.use_token("admin", token):
+            raise CheckoutError(404, "This setup link was already used.")
+        aid = store.save_admin(found["data"], found["subject"], password, secret)
+        store.check_code(aid, code)
+        store.log(found["data"], "set up their admin login")
+        self.set_cookie("admin", store.start_session("admin", aid), 12 * 3600)
+        return self.go("/club")
+
+    def people(self):
+        drops = {r["person"]: r["n"] for r in self.store.rows("SELECT person, COUNT(*) n FROM payments WHERE kind='drop_in' AND status='paid' AND refunded=0 GROUP BY person")}
+        return [{**p, "drops": drops.get(p["id"], 0)} for p in self.store.rows("SELECT * FROM people ORDER BY name COLLATE NOCASE")]
+
+    def months(self):
+        today = pages.local(self.store.now())
+        keys = [((today.year * 12 + today.month - 1 - back) // 12, (today.month - 1 - back) % 12 + 1) for back in range(5, -1, -1)]
+        totals = {k: {"label": datetime(k[0], k[1], 1).strftime("%b"), "total": 0, "drops": 0} for k in keys}
+        for p in self.store.rows("SELECT * FROM payments WHERE status='paid'"):
+            at = pages.local(p["at"])
+            month = totals.get((at.year, at.month))
+            if month:
+                month["total"] += p["amount"] - p["refunded"]
+                month["drops"] += p["kind"] == "drop_in" and not p["refunded"]
+        return list(totals.values())
+
+    def export(self, page):
+        out = io.StringIO()
+        writer = csv.writer(out)
+        # A leading quote stops spreadsheets from running text as a formula.
+        safe = lambda v: "'" + v if isinstance(v, str) and v[:1] in "=+-@\t\r" and v else v
+        date = lambda stamp: pages.local(stamp).strftime("%Y-%m-%d") if stamp else ""
+        if page == "people.csv":
+            writer.writerow(["Name", "Email", "Phone", "Status", "Next date", "Member since", "Drop-ins", "Waiver", "Spond", "Emergency contact", "Emergency phone"])
+            for p in self.people():
+                writer.writerow(map(safe, [p["name"], p["email"], p["phone"], pages.STATUS[p["status"]][0], date(p["period_end"]), date(p["member_since"]), p["drops"], "Yes" if p["waiver"] else "No", "Yes" if p["spond"] else "No", p["emergency_name"], p["emergency_phone"]]))
+        else:
+            writer.writerow(["Date", "Name", "Type", "Status", "Amount", "Refunded"])
+            for p in self.store.rows("SELECT payments.*, people.name FROM payments JOIN people ON people.id=person ORDER BY at DESC"):
+                writer.writerow(map(safe, [date(p["at"]), p["name"], "Drop-in" if p["kind"] == "drop_in" else "Membership", p["status"], p["amount"] / 100, p["refunded"] / 100]))
+        return self.send("\ufeff" + out.getvalue(), content="text/csv; charset=utf-8", extra=[("Content-Disposition", f'attachment; filename="steel-crown-{page}"')])

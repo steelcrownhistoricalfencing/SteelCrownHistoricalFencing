@@ -36,19 +36,16 @@ input,select{width:100%;font:inherit;font-size:1rem;color:#fff;background:#10111
 """
 
 
-SHOP_LINKS = (f'<a href="{SHOP}">Back to the shop</a> · '
-              f'<a href="{POLICIES}">Shipping, returns and privacy</a>')
-
-
-def page(title, body, *, step=None, home=SHOP, links=SHOP_LINKS):
+def page(title, body, *, step=None):
     """`step` is 0-2 while buying, or None."""
     steps = "" if step is None else '<ol class="steps" aria-label="Checkout progress">' + "".join(
         f'<li class="{"now" if i == step else "past" if i < step else ""}"{" aria-current=step" if i == step else ""}>{s}</li>'
         for i, s in enumerate(STEPS)) + "</ol>"
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{esc(title)} · Steel Crown</title><link rel="icon" href="{SITE}/assets/Logo.png"><style>{STYLE}</style></head><body>'
-            f'<div class="bar"><a href="{home}"><img src="{SITE}/assets/Logo.png" alt="">Steel Crown Historical Fencing</a></div>'
-            f'<main>{steps}<h1>{esc(title)}</h1>{body}<footer>{links}<br>Need help? {CONTACT_LINK}</footer></main></body></html>')
+            f'<div class="bar"><a href="{SHOP}"><img src="{SITE}/assets/Logo.png" alt="">Steel Crown Historical Fencing</a></div>'
+            f'<main>{steps}<h1>{esc(title)}</h1>{body}<footer><a href="{SHOP}">Back to the shop</a> · '
+            f'<a href="{POLICIES}">Shipping, returns and privacy</a><br>Need help? {CONTACT_LINK}</footer></main></body></html>')
 
 
 def items_card(cards, *, footer=""):

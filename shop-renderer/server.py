@@ -26,7 +26,7 @@ from production_runtime import ProductionRuntime
 from named_jacket import ROUTE as PRINT_ROUTE
 from jacket_draft import JacketDraft, PATH as JACKET_DRAFT_PATH
 from storefront import ORIGIN as SHOP_ORIGIN, SHOP
-from membership import PATHS as MEMBERSHIP_PATHS, Membership
+from membership import Membership
 from public_shop import CATALOG_PATH, CHECKOUT_PATH, STATUS_PATH, PublicShop
 
 LOG = logging.getLogger("gunicorn.error")
@@ -549,7 +549,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
                     ("Cache-Control","no-store"),("Referrer-Policy","no-referrer"),("Content-Length","0")])
                 return [b""]
             return shop.handle(environ,start_response)
-        if path in MEMBERSHIP_PATHS and membership.enabled():
+        if membership.handles(path):
             return membership.handle(environ, start_response)
         if path == JACKET_DRAFT_PATH:
             return jacket_draft.handle(environ, start_response)
@@ -658,4 +658,5 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
             return send(400,{"error":"Invalid request or incomplete jacket configuration."})
     return application
 
-app = application_factory(production=LIVE_RUNTIME)
+MEMBERSHIP = Membership()
+app = application_factory(production=LIVE_RUNTIME, membership=MEMBERSHIP)

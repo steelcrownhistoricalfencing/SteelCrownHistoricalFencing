@@ -552,10 +552,14 @@ directory (upload them at `/owner/artwork` and `/owner/jacket-front`).
 
 ## Memberships and drop-ins (test version)
 
-`membership.py` serves `/membership`: a $60 monthly membership billed on the 1st (12:00 UTC, with a partial first month) and a $20 one-time drop-in. Stripe holds all members, cards, payments and retries; nothing is stored here. It refuses live keys, and every path returns 404 unless `MEMBERSHIP_STRIPE_TEST_KEY` is set. Class sign-ups stay in Spond.
+Members join only through a personal link from the club dashboard. $60 is charged that day and on the same day each month, or from a later date the admin picks. Drop-ins pay $20 through their own link. Live Stripe keys are refused, and every path returns 404 unless `MEMBERSHIP_STRIPE_TEST_KEY` and `MEMBERSHIP_DATA_DIR` are set.
 
-- **Try it locally:** add `MEMBERSHIP_STRIPE_TEST_KEY=rk_test_...` to `~/.steelcrown/keys.env`, then run `python membership_local.py`. It creates the two test prices and the member portal settings if they are missing.
-- **Restricted key permissions:** Customers and Subscriptions read; Products, Prices, Checkout Sessions and Customer portal write.
-- **Club alerts:** send the events in `membership.EVENTS` to `/api/membership/webhook` and set `MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET`. Emails use the `SHOP_MAIL_*` settings and are skipped without them.
-- **Stripe dashboard settings, not controlled by this code:** after all payment retries fail, leave the subscription past due (never cancel); email customers about failed payments; turn on bank debits if wanted.
-- **Before going live:** decide on sales tax, stop each member's Spond auto-pay, and add live-mode support as a separate reviewed change.
+- `membership.py`: requests, sign-ins, permission checks, emails, webhook and hourly check. `membership_pages.py`: all HTML. `membership_billing.py`: all Stripe calls. `membership_store.py`: the private SQLite database.
+- `membership_fake.py`: a stand-in for Stripe used by the tests and practice mode only.
+- **Stripe is the source of truth.** `Billing.sync` copies one person's subscription and charges after every change, webhook and hourly check.
+- **Try it:** `pip install -r requirements.txt`, then `python membership_local.py`. Without a key it runs in practice mode with sample people. Emails appear at `/inbox` and are never sent. `--new-admin` prints a new setup link if a login is lost.
+- **Sign-in:** members use emailed links (15 minutes, one use). Admins use a password and a phone code. Refunds, deletions, new admins and lockdown need a fresh code.
+- **Restricted key:** write access to Customers, Subscriptions, Products, Prices, Checkout Sessions, Customer portal, Invoices and Refunds, and read access to Charges.
+- **Webhook:** `/api/membership/webhook` with `MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET`. Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created`, `radar.early_fraud_warning.created`.
+- **Stripe dashboard settings, not controlled here:** after all retries fail, leave the subscription past due (never cancel); turn on receipts and expiring-card emails; turn on bank debits.
+- **Not done yet:** a run against Stripe's test mode, encrypted off-server backups (daily copies currently stay on the same disk for 14 days, so deleted details can remain there that long), the website's "Try a class" page, a security review, sales tax, and live mode.

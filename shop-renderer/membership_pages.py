@@ -1,0 +1,306 @@
+"""Look and wording of the membership pages. Every value from a person is escaped here."""
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from owner_review import esc
+from storefront import CONTACT, SITE
+
+CLUB_TIME = ZoneInfo("America/New_York")
+LOGO = SITE + "/assets/Logo.png"
+STATUS = {"active": ("Paid", "ok", "✓"), "past_due": ("Payment failed", "warn", "!"), "paused": ("Paused", "calm", "II"),
+          "ending": ("Canceled", "plain", "×"), "ended": ("Former member", "plain", "×"), "drop_in": ("Drop-in", "blue", "1"), "none": ("No payments", "calm", "–")}
+FILTERS = (("all", "All"), ("active", "Paid"), ("past_due", "Failed"), ("paused", "Paused"), ("ending", "Canceled"), ("drop_in", "Drop-in"), ("ended", "Former"), ("todo", "To do"))
+STYLE = """
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}body{color-scheme:dark;--bg:#0c0c0e;--panel:#17171b;--up:#212127;--line:#33333b;--ink:#f1f0f3;--soft:#b3b1ba;margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
+h1,h2,h3,.fig,.pass strong{font-family:"Saira Semi Condensed",Inter,sans-serif;line-height:1.1;margin:0}h1{font-size:clamp(32px,5vw,46px);overflow-wrap:anywhere}h2{font-size:23px}h3{font-size:18px}p{margin:0}a{color:#eda9b5}
+button,.btn{font:inherit;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--up);padding:9px 16px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;color:var(--ink)}button:hover,.btn:hover{border-color:#c3c4c8}.main{background:#a0394a;border-color:#a0394a}.main:hover{background:#b4455a}
+:focus-visible{outline:2px solid #eda9b5;outline-offset:2px}.soft{color:var(--soft)}.sm{font-size:14px}
+.top{background:#000;border-bottom:1px solid var(--line);padding:12px max(16px,calc(50vw - 600px));display:flex;align-items:center;gap:12px;font-weight:600;flex-wrap:wrap}.top img{width:48px;height:48px}.top a.home{color:var(--ink);text-decoration:none;display:flex;align-items:center;gap:12px}.top div{margin-left:auto;display:flex;gap:16px;align-items:center}.top form button{background:none;border:0;padding:0;text-decoration:underline;color:var(--soft);font-weight:500}
+.test{background:#26262c;padding:8px max(16px,calc(50vw - 600px));font-size:14px}main{max-width:1232px;margin:auto;padding:clamp(24px,4vw,44px) 16px 64px;display:grid;gap:22px}main.narrow{max-width:600px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:clamp(16px,2.4vw,24px)}.gap{display:grid;gap:14px;align-content:start}.head{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:end;justify-content:space-between}.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.two{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:22px;align-items:start}.col{display:grid;gap:22px}.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:22px 16px;margin-top:18px}.fig{font-size:38px;font-weight:700;display:block}
+.bars{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;height:180px;margin-top:16px;border-bottom:1px solid var(--line)}.bars div{display:flex;flex-direction:column;justify-content:end;text-align:center;font-size:13px;color:var(--soft)}.bars i{display:block;background:#8f9097;border-radius:4px 4px 0 0;margin:4px auto 0;width:min(100%,44px)}.bars .now{color:var(--ink);font-weight:700}.bars .now i{background:#c4586c}.mon{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;text-align:center;font-size:13px;color:var(--soft);padding-top:6px}
+.alert{background:#2c2413;border-color:#6d5520;display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}.alert>div{flex:1 1 300px}.good{background:#15291a;border-color:#2f6a3c}
+table{width:100%;border-collapse:collapse}th{text-align:left;font-size:14px;color:var(--soft);font-weight:500;padding:8px 10px}td{padding:12px 10px;border-top:1px solid var(--line);overflow-wrap:anywhere}td a{color:var(--ink);font-weight:600;text-underline-offset:4px}
+.tag{display:inline-flex;gap:7px;align-items:center;font-weight:600;font-size:14px;white-space:nowrap}.tag::before{content:attr(data-i);width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;background:var(--c);color:#0c0c0e;font-weight:800}.ok{--c:#57c06a}.warn{--c:#fab219}.calm{--c:#9aa3b5}.plain{--c:#e6e6ea}.blue{--c:#7fb0e8}
+.filters a[aria-current]{background:var(--ink);color:#111}input,textarea{font:inherit;color:inherit;background:#0c0c0e;border:1px solid #5a5a65;border-radius:8px;min-height:46px;padding:10px 12px;width:100%}input[type=checkbox]{width:22px;min-height:22px;flex:none}textarea{min-height:110px}label{display:grid;gap:6px;font-weight:600;font-size:15px}label.check{display:flex;gap:10px;align-items:center;font-weight:500}
+.pass{aspect-ratio:1.6;background:linear-gradient(135deg,#2b2b31,#08080a 62%);border:1px solid #5b5b64;border-radius:18px;padding:clamp(16px,3vw,28px);display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}.pass .logo{position:absolute;right:4%;top:6%;width:46%;mix-blend-mode:screen;opacity:.62}.pass>div{display:flex;gap:14px;align-items:center;z-index:1}.pass strong{font-size:clamp(24px,4vw,36px);display:block;overflow-wrap:anywhere}.face{width:72px;height:72px;border-radius:50%;object-fit:cover;border:2px solid #c3c4c8;flex:none}
+.line{display:flex;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap}.line>*{overflow-wrap:anywhere}.hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(180px,.8fr);gap:24px;align-items:center}.hero img{mix-blend-mode:screen;width:min(100%,320px);justify-self:center}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}details form{margin-top:10px}.qr{background:#fff;padding:10px;border-radius:8px;width:220px}.qr svg{display:block;width:100%;height:auto}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}@media(max-width:640px){thead{display:none}tr{display:grid;grid-template-columns:1fr auto;padding:8px 0;border-top:1px solid var(--line)}td{border:0;padding:3px 0}td:nth-child(even){text-align:right}td:last-child{grid-column:1/-1;text-align:left}td:empty{display:none}.hero{grid-template-columns:1fr}.hero img{width:180px;grid-row:1;justify-self:start}}
+"""
+
+
+def usd(cents):
+    return f"${cents // 100:,}" if cents % 100 == 0 else f"${cents / 100:,.2f}"
+
+
+def local(stamp):
+    return datetime.fromtimestamp(stamp, CLUB_TIME)
+
+
+def day(stamp, year=False):
+    d = local(stamp)
+    return f"{d:%B} {d.day}" + (f", {d.year}" if year else "")
+
+
+def nth(n):
+    return f"{n}{'th' if 4 <= n <= 20 or n % 10 not in (1, 2, 3) else ('st', 'nd', 'rd')[n % 10 - 1]}"
+
+
+def count(n):
+    return f"{n} drop-in{'' if n == 1 else 's'}"
+
+
+def line(label, value):
+    return f'<div class="line"><span class="soft">{label}</span><span>{value}</span></div>'
+
+
+def tag(status, label=None):
+    text, css, icon = STATUS[status]
+    return f'<span class="tag {css}" data-i="{icon}">{label or text}</span>'
+
+
+def button(action, label, csrf, css="", **fields):
+    hidden = "".join(f'<input type="hidden" name="{k}" value="{esc(v)}">' for k, v in fields.items())
+    return f'<form method="post" action="{action}"><input type="hidden" name="csrf" value="{esc(csrf)}">{hidden}<button class="{css}">{label}</button></form>'
+
+
+def field(name, label, value="", kind="text", extra="required maxlength=100"):
+    return f'<label>{label}<input name="{name}" type="{kind}" value="{esc(value or "")}" {extra}></label>'
+
+
+def page(title, body, *, nav="", narrow=False, home=SITE + "/", script=""):
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{esc(title)} · Steel Crown</title><link rel="icon" href="{LOGO}"><link rel="apple-touch-icon" href="{LOGO}"><link rel="manifest" href="/account/app.webmanifest">'
+            '<meta name="theme-color" content="#000000"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Steel Crown">'
+            '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Saira+Semi+Condensed:wght@600;700&amp;display=swap">'
+            f'<style>{STYLE}</style></head><body><div class="test"><strong>Test version.</strong> No real money moves.</div>'
+            f'<header class="top"><a class="home" href="{home}"><img src="{LOGO}" alt="">Steel Crown Historical Fencing</a><div>{nav}</div></header>'
+            f'<main class="{"narrow" if narrow else ""}">{body}</main>{script}</body></html>')
+
+
+def message(title, text, action="", *, nav=""):
+    return page(title, f'<h1>{esc(title)}</h1><section class="panel gap"><p>{esc(text)}</p>{action}<p class="soft sm">Need help? Email <a href="mailto:{CONTACT}">{CONTACT}</a>.</p></section>', narrow=True, nav=nav)
+
+
+def notice(text):
+    return f'<section class="panel good" role="status"><strong>{esc(text)}</strong></section>' if text else ""
+
+
+# Links people are sent ------------------------------------------------------
+def try_a_class():
+    return page("Come try a class", (
+        f'<section class="hero"><div class="gap"><h1>Come try a class</h1><p style="font-size:18px">Longsword and historical fencing in Belmont, just outside Charlotte.</p>'
+        f'<p class="soft">Membership opens by invitation after your first class. Already invited? Use the newest link we sent you. Links last 14 days and work once.</p></div><img src="{LOGO}" alt="Steel Crown Historical Fencing logo"></section>'
+        f'<section class="panel gap"><h2>Your first class is free</h2><p class="soft">Tell us which day you\'d like to come and whether you\'ve fenced before, so we know to expect you.</p><p><a class="btn main" href="mailto:{CONTACT}?subject=First%20class">Message us</a></p><p class="soft sm">{CONTACT}</p></section>'
+        '<p>Already a member? <a href="/account">Sign in to your account</a></p>'))
+
+
+def join(link, action, now):
+    later = link["first_payment"]
+    start = later or now
+    due = f"<strong>Nothing today</strong>, then $60 on the {nth(local(start).day)} of each month, starting {day(start)}." if later else f"<strong>$60 today</strong>, then $60 on the {nth(local(start).day)} of each month."
+    if local(start).day > 28:
+        due += " Shorter months use their last day."
+    return page("Join Steel Crown", (
+        f'<section class="hero"><div class="gap"><h1>Ready to join us, {esc(link["name"].split()[0])}?</h1><p style="font-size:18px">Thanks for training with us. This invite is just for you.</p><p class="soft">It takes about a minute, and you can cancel anytime.</p></div><img src="{LOGO}" alt="Steel Crown Historical Fencing logo"></section>'
+        f'<div class="two"><form class="panel gap" method="post" action="{action}"><h2>Membership</h2><span class="fig">$60 a month</span><p class="soft">Every class, every week.</p>'
+        f'{field("name", "Name", link["name"], extra="required maxlength=100 autocomplete=name")}{field("email", "Email", link["email"], "email", "readonly")}<p>{due}</p><button class="main">Continue to payment</button><p class="soft sm">Your card details go straight to Stripe.</p></form>'
+        f'<section class="panel gap"><h2>Good to know</h2><p>If you cancel, you can keep training until the month you paid for ends.</p><p class="soft">Payments aren\'t refunded for a month that has already started. If something comes up, talk to us.</p><p class="soft">Your invite stays open until {day(link["expires"])}.</p></section></div>'))
+
+
+def drop_in(link, action):
+    return page("Pay for your class", (
+        f'<h1>Hi {esc(link["name"].split()[0])}, pay for your class</h1><form class="panel gap" method="post" action="{action}"><span class="fig">$20</span><p>One drop-in class. Nothing renews.</p>'
+        f'<input type="hidden" name="name" value="{esc(link["name"])}"><button class="main">Pay $20</button><p class="soft sm">You\'ll also get a free account that keeps track of your drop-ins. This link works until {day(link["expires"])}.</p></form>'), narrow=True)
+
+
+# Member account ---------------------------------------------------------------
+def sign_in(sent=False):
+    if sent:
+        return page("Check your email", '<h1>Check your email</h1><section class="panel gap"><p>If that email has an account, a sign-in link is on its way. It works for 15 minutes.</p><p><a href="/account/sign-in">Try a different email</a></p></section>', narrow=True)
+    return page("Sign in", ('<h1>Sign in</h1><form class="panel gap" method="post" action="/account/sign-in"><p class="soft">We\'ll email you a link. No password needed.</p>'
+                            + field("email", "Email", kind="email", extra="required maxlength=254 autocomplete=email") + '<button class="main">Email me a link</button></form>'), narrow=True)
+
+
+def confirm(title, text, action, label):
+    """A button, because email scanners open links by themselves."""
+    return page(title, f'<h1>{title}</h1><form class="panel gap" method="post" action="{action}"><p>{esc(text)}</p><button class="main">{label}</button></form>', narrow=True)
+
+
+def payment_lines(payments, *, manage=None):
+    rows = []
+    for p in payments:
+        state = ("Refunded" if p["refunded"] >= p["amount"] else f'{usd(p["amount"])}, {usd(p["refunded"])} refunded' if p["refunded"] else f'{usd(p["amount"])} paid' if p["status"] == "paid"
+                 else f'{usd(p["amount"])} processing' if p["status"] == "pending" else "Didn't go through")
+        receipt = f' · <a href="{esc(p["receipt"])}" rel="noopener noreferrer" target="_blank">Receipt</a>' if p["receipt"].startswith("https://") and p["status"] == "paid" else ""
+        rows.append(line(day(p["at"], True) + (", drop-in" if p["kind"] == "drop_in" else ""), state + receipt) + (manage(p) if manage else ""))
+    return "".join(rows) or '<p class="soft" style="margin-top:12px">Nothing yet.</p>'
+
+
+def account(p, payments, csrf, said, waiting, now):
+    drops = [x for x in payments if x["kind"] == "drop_in" and x["status"] == "paid" and not x["refunded"]]
+    status, nav = p["status"], '<a href="/account/profile">Profile</a>' + button("/account/sign-out", "Sign out", csrf)
+    member = status in {"active", "past_due", "paused", "ending"}
+    end = day(p["period_end"], local(p["period_end"]).year != local(now).year) if p["period_end"] else ""
+    hello = {"active": f"You're all set. Your next payment is on {end}.", "past_due": "Your last payment needs a quick fix.", "ending": f"You can train until {end}.",
+             "paused": "Your payments are paused.", "ended": "Your membership has ended. We'd love to have you back."}.get(status, f"You've paid for {count(len(drops))} so far.")
+    alert = ""
+    if status == "past_due":
+        alert = ('<section class="panel alert"><div><h3>Your $60 payment didn\'t go through</h3><p class="soft">This is usually an expired card. You can keep training while you sort it out. Change your card, then try the payment again.</p></div><div class="row">'
+                 + button("/account/card", "Change card", csrf, "main") + button("/account/pay-now", "Try payment again", csrf) + "</div></section>")
+    face = '<img class="face" src="/account/photo" alt="">' if p["photo"] else ""
+    since = f'Member since {local(p["member_since"]):%B %Y}' if p["member_since"] and status != "ended" else f'Training since {local(p["created"]):%B %Y}'
+    if member:
+        plan = {"active": line("Next payment", end), "past_due": line("Next try", day(p["retry"]) if p["retry"] else "None scheduled"),
+                "paused": line("Payments restart", day(p["resumes"]) if p["resumes"] else "When you're back"), "ending": line("Membership ends", end)}[status]
+        box = f'<h2>Membership</h2><div>{line("Plan", "$60 a month")}{plan}{line("Pays with", esc(p["card"]) or "Not saved")}</div><div class="row">' + button("/account/card", "Change card", csrf, "main" if status == "active" else "")
+        box += button("/account/undo", "Keep my membership", csrf, "main") if status == "ending" else '<a class="btn" href="/account/cancel">Cancel</a>'
+        box += "</div>"
+    else:
+        box = "<h2>Your next class</h2>" + (f'<p>Your $20 drop-in is ready to pay. You can do it now or when you arrive.</p><p><a class="btn main" href="{esc(waiting)}">Pay $20</a></p>' if waiting else "<p>Coming again? Send us a message and we'll set up your drop-in.</p>")
+        box += f'<p class="soft">Training often? Membership is $60 a month for every class. <a href="mailto:{CONTACT}?subject=Membership">Ask about membership</a></p>'
+    todo = "" if p["emergency_name"] and p["emergency_phone"] else '<section class="panel alert"><div><h3>Add an emergency contact</h3><p class="soft">Who should we call if you get hurt? It takes a few seconds.</p></div><a class="btn" href="/account/profile">Add it</a></section>'
+    waiver = "" if p["waiver"] else f'<section class="panel gap"><h2>Waiver</h2><p class="soft">Haven\'t signed yet? Everyone needs one before training. We\'ll mark it once we have it.</p><p><a class="btn" href="{SITE}/Waiver/">Open the waiver</a></p></section>'
+    return page("Your account", (
+        f'<div><h1>Welcome, {esc(p["name"].split()[0])}</h1><p class="soft" style="margin-top:8px">{hello}</p></div>{notice(said)}{alert}{todo}'
+        f'<div class="two"><div class="col"><div class="pass"><img class="logo" src="{LOGO}" alt="">{tag(status, "Active member" if status == "active" else None)}<div>{face}<span><strong>{esc(p["name"])}</strong><span class="soft">{since}</span></span></div></div>{waiver}</div>'
+        f'<div class="col"><section class="panel gap">{box}</section><section class="panel"><div class="head"><h2>Payments</h2>{f"<span class=soft>{count(len(drops))}, {usd(sum(x["amount"] for x in drops))}</span>" if drops else ""}</div><div style="margin-top:12px">{payment_lines(payments)}</div></section></div></div>'
+        '<p class="soft sm">Tip: open this page on your phone and choose "Add to Home Screen" to keep it one tap away.</p>'), nav=nav, home="/account")
+
+
+def cancel(p, csrf):
+    text = ("Your membership ends today, and the unpaid $60 won't be charged." if p["status"] == "past_due"
+            else f"You can keep training until {day(p['period_end'])}. You won't be charged again, and you can change your mind until then.")
+    return page("Cancel membership", (f'<h1>Cancel your membership?</h1><section class="panel gap"><p>{text}</p>'
+                f'<div class="row"><a class="btn main" href="/account">Keep my membership</a>{button("/account/cancel", "Cancel membership", csrf)}</div></section>'), narrow=True, home="/account")
+
+
+def profile(p, csrf, said):
+    token = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    photo = '<img class="face" src="/account/photo" alt="Your photo">' if p["photo"] else ""
+    return page("Your profile", (
+        f'<div><h1>Your profile</h1><p class="soft" style="margin-top:8px">Only you and the club\'s admins can see this.</p></div>{notice(said)}'
+        f'<form class="panel gap" method="post" action="/account/profile">{token}{field("name", "Preferred name", p["name"], extra="required maxlength=100 autocomplete=name")}'
+        f'{field("phone", "Phone", p["phone"], "tel", "maxlength=30 autocomplete=tel")}{field("emergency_name", "Emergency contact", p["emergency_name"], extra="maxlength=100")}{field("emergency_phone", "Their phone", p["emergency_phone"], "tel", "maxlength=30")}'
+        f'<label class="check"><input type="checkbox" name="reminders" value="1" {"checked" if p["reminders"] else ""}>Email me three days before each payment</label><button class="main">Save</button></form>'
+        f'<section class="panel gap"><h2>Photo</h2><p class="soft">Optional. It shows on your membership card.</p>{photo}<form class="gap" method="post" action="/account/photo" enctype="multipart/form-data">{token}<label>Choose a photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><button>Save photo</button></form>'
+        f'{button("/account/photo-remove", "Remove photo", csrf) if p["photo"] else ""}</section>'
+        f'<form class="panel gap" method="post" action="/account/email">{token}<h2>Email</h2><p>You sign in with <strong>{esc(p["email"])}</strong>.</p>{field("email", "New email", kind="email", extra="required maxlength=254")}<button>Send a confirmation link</button></form>'), narrow=True, home="/account", nav='<a href="/account">Your account</a>')
+
+
+# Club dashboard ------------------------------------------------------------------
+def admin_nav(csrf):
+    return '<a href="/club">People</a><a href="/club/settings">Settings</a>' + button("/club/sign-out", "Sign out", csrf)
+
+
+def admin_sign_in(error=""):
+    return page("Club sign-in", ('<h1>Club sign-in</h1>' + (f'<section class="panel alert" role="alert">{esc(error)}</section>' if error else "") + '<form class="panel gap" method="post" action="/club/sign-in">'
+        + field("email", "Email", kind="email", extra="required maxlength=254 autocomplete=username") + field("password", "Password", kind="password", extra="required maxlength=200 autocomplete=current-password")
+        + field("code", "Code from your phone app", extra="required maxlength=8 inputmode=numeric autocomplete=one-time-code") + '<button class="main">Sign in</button></form>'), narrow=True)
+
+
+def admin_setup(name, email, action, secret, qr, error=""):
+    return page("Set up your login", (f'<div><h1>Set up your login</h1><p class="soft" style="margin-top:8px">{esc(name)}, {esc(email)}</p></div>' + (f'<section class="panel alert" role="alert">{esc(error)}</section>' if error else "")
+        + f'<form class="panel gap" method="post" action="{action}"><h2>Connect your phone</h2><p>Scan this with an authenticator app, such as Google Authenticator or 1Password.</p><div class="qr">{qr}</div><p class="soft sm">Can\'t scan it? Enter this key: <strong>{secret}</strong></p>'
+        + field("code", "The 6-digit code it shows", extra="required maxlength=8 inputmode=numeric autocomplete=one-time-code") + "<h2>Choose a password</h2>"
+        + field("password", "At least 12 characters. A few random words work well.", kind="password", extra="required minlength=12 maxlength=200 autocomplete=new-password")
+        + '<button class="main">Finish</button></form>'), narrow=True)
+
+
+def code_field():
+    return field("code", "New code from your phone app", extra="required maxlength=8 inputmode=numeric autocomplete=one-time-code")
+
+
+def next_payment(p):
+    return {"active": day(p["period_end"]) if p["period_end"] else "", "past_due": "Retrying " + day(p["retry"]) if p["retry"] else "No more retries",
+            "paused": "Restarts " + day(p["resumes"]) if p["resumes"] else "None while paused", "ending": "Ends " + day(p["period_end"]) if p["period_end"] else ""}.get(p["status"], count(p["drops"]) if p["drops"] else "")
+
+
+def todos(p):
+    return [text for text, missing in (("Waiver missing", not p["waiver"]), ("Add to Spond", not p["spond"])) if missing and p["status"] not in {"ended", "none"}]
+
+
+def dashboard(people, months, waiting, csrf, said, query, pick, now, mail):
+    count_of = lambda s: sum(p["status"] == s for p in people)
+    failed, active = [p for p in people if p["status"] == "past_due"], [p for p in people if p["status"] == "active"]
+    due = sorted((p["period_end"], p["name"]) for p in active if p["period_end"] and p["period_end"] > now)
+    this = local(now)
+    soon = [x for x in due if (local(x[0]).year, local(x[0]).month) == (this.year, this.month)]
+    title = f"{len(failed)} payment{'s need' if len(failed) > 1 else ' needs'} a look" if failed else "Everyone is up to date"
+    alerts = "".join(f'<section class="panel alert"><div><h3>{esc(p["name"])}\'s payment was declined</h3><p class="soft">$60 is unpaid. {"The card is tried again on " + day(p["retry"]) + "." if p["retry"] else "Stripe has stopped retrying."} They can keep training until you\'ve talked.</p></div><a class="btn" href="/club/person/{p["id"]}">Review</a></section>' for p in failed)
+    if not mail:
+        alerts += '<section class="panel alert"><div><h3>Emails are off</h3><p class="soft">Copy links and send them yourself. Members can\'t sign in again until the club\'s Gmail is connected.</p></div></section>'
+    top = max(1, *(m["total"] for m in months))
+    bars = "".join(f'<div class="{"now" if m is months[-1] else ""}">{usd(m["total"])}<i style="height:{m["total"] / top * 140:.0f}px"></i></div>' for m in months)
+    figs = "".join(f'<div><span class="fig">{a}</span><span class="soft">{b}</span></div>' for a, b in (
+        (usd(months[-1]["total"]), "collected so far"), (usd(6000 * len(soon)), f"still due in {this:%B}"), (usd(6000 * len(failed)), "unpaid"),
+        (len(active) + len(failed), "continuing members"), (count_of("drop_in"), "drop-in fencers"), (months[-1]["drops"], f"drop-ins, {usd(months[-1]['drops'] * 2000)}")))
+    links = "".join(f'<div class="line"><div><strong>{esc(l["name"])}</strong><br><span class="soft sm">{esc(l["email"])}, sent {day(l["sent"])}, {"$20 drop-in" if l["kind"] == "drop-in" else "membership"}{", first payment " + day(l["first_payment"]) if l["first_payment"] else ""}</span></div>'
+                    f'<div class="row"><a class="btn" href="/club/link/{l["id"]}">Get link</a>{button("/club/link/" + l["id"] + "/resend", "Resend", csrf) if mail else ""}{button("/club/link/" + l["id"] + "/cancel", "Cancel link", csrf)}</div></div>' for l in waiting) or '<p class="soft" style="margin-top:12px">Nobody is waiting on a link.</p>'
+    shown = [p for p in people if (pick == "all" or (todos(p) if pick == "todo" else p["status"] == pick)) and query.lower() in p["name"].lower()]
+    filters = "".join(f'<a class="btn" href="/club?show={k}"{" aria-current=true" if k == pick else ""}>{t} {len(people) if k == "all" else sum(bool(todos(p)) for p in people) if k == "todo" else count_of(k)}</a>' for k, t in FILTERS)
+    rows = "".join(f'<tr><td><a href="/club/person/{p["id"]}">{esc(p["name"])}</a></td><td>{tag(p["status"])}</td><td>{next_payment(p)}</td><td class="soft">{esc(p["card"])}</td><td>{", ".join(todos(p))}</td></tr>' for p in shown)
+    table = f'<table><thead><tr><th>Name</th><th>Status</th><th>Next payment</th><th>Pays with</th><th>To do</th></tr></thead><tbody>{rows}</tbody></table>' if rows else '<p class="soft">No one matches.</p>' if people else '<p class="soft">No one has joined yet. Send your first invite above.</p>'
+    return page("Club dashboard", (
+        f'<div class="head"><div><h1>{title}</h1><p class="soft" style="margin-top:8px">{day(now, True)}. {"Next payment: " + day(due[0][0]) + "." if due else "No payments coming up."}</p></div><div class="row"><a class="btn" href="/club/new/drop-in">Send a drop-in link</a><a class="btn main" href="/club/new/join">Invite someone to join</a></div></div>{notice(said)}{alerts}'
+        f'<div class="two"><section class="panel"><h2>This month</h2><div class="figs">{figs}</div></section><section class="panel"><h2>Money collected</h2><div class="bars">{bars}</div><div class="mon">{"".join(f"<span>{m["label"]}</span>" for m in months)}</div></section></div>'
+        f'<section class="panel"><h2>Links waiting</h2>{links}</section><section class="panel"><div class="head"><h2>People</h2><form class="row" action="/club"><input name="q" type="search" value="{esc(query)}" placeholder="Search by name" aria-label="Search by name" style="width:200px"><button>Search</button></form></div>'
+        f'<div class="row filters" style="margin:16px 0 10px">{filters}</div>{table}</section><div class="row">{button("/club/refresh", "Refresh from Stripe", csrf)}<a class="btn" href="/club/people.csv">Download people</a><a class="btn" href="/club/payments.csv">Download payments</a></div>'), nav=admin_nav(csrf), home="/club")
+
+
+def new_link(kind, csrf, name="", email="", limits=("", "")):
+    if kind == "join":
+        title, text = "Invite someone to join", "They get a personal link to the join page. It works once, only for them, and lasts 14 days."
+        extra = field("first_payment", "First payment (leave empty to charge when they join)", kind="date", extra=f'min="{limits[0]}" max="{limits[1]}"') + '<p class="soft sm">Switching from Spond? Pick the day their next Spond payment would have been, and turn off their Spond auto-pay before then.</p>'
+    else:
+        title, text, extra = "Send a drop-in link", "They pay $20 for one class from their phone. The link works once and lasts 14 days. The first one creates their free account.", ""
+    return page(title, f'<h1>{title}</h1><form class="panel gap" method="post" action="/club/new/{kind}"><input type="hidden" name="csrf" value="{esc(csrf)}"><p class="soft">{text}</p>{field("name", "Name", name)}{field("email", "Email", email, "email", "required maxlength=254")}{extra}<button class="main">Create link</button></form>', narrow=True, nav=admin_nav(csrf), home="/club")
+
+
+def show_link(link, url, csrf, emailed, nonce):
+    title = f"{'Drop-in link' if link['kind'] == 'drop-in' else 'Invite'} for {link['name']}"
+    status = f"We emailed this to {link['email']}. You can also copy it and text it." if emailed else f"Copy this and send it to {link['name'].split()[0]} yourself."
+    return page(title, (f'<h1>{esc(title)}</h1><section class="panel gap"><p>{esc(status)}</p><label>Their personal link<input id="link" readonly value="{esc(url)}"></label><button class="main" id="copy">Copy link</button>'
+        f'<p class="soft sm">It works once, until {day(link["expires"])}. Anyone with this link can use it, so only send it to them.</p><p><a href="/club">Back to the dashboard</a></p></section>'), narrow=True, nav=admin_nav(csrf), home="/club",
+        script=f'<script nonce="{nonce}">document.getElementById("copy").onclick=async e=>{{const i=document.getElementById("link");i.select();try{{await navigator.clipboard.writeText(i.value);e.target.textContent="Copied"}}catch{{e.target.textContent="Press Ctrl+C to copy"}}}}</script>')
+
+
+def person(p, payments, csrf, said, now):
+    base, status = f'/club/person/{p["id"]}', p["status"]
+    drops = sum(x["kind"] == "drop_in" and x["status"] == "paid" and not x["refunded"] for x in payments)
+    hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    acts = ""
+    if status == "past_due":
+        acts += button(base + "/waive", "Waive this payment", csrf)
+    if status == "paused":
+        acts += button(base + "/resume", "Resume payments", csrf, "main")
+    if status == "ending":
+        acts += button(base + "/undo", "Undo cancellation", csrf)
+    if status in {"drop_in", "ended", "none"}:
+        acts += f'<a class="btn main" href="/club/new/join?person={p["id"]}">Invite to membership</a><a class="btn" href="/club/new/drop-in?person={p["id"]}">Send drop-in link</a>'
+    pause = f'<details><summary>Pause payments</summary><form class="gap" method="post" action="{base}/pause">{hidden}{field("until", "Restart on", kind="date", extra="required")}<button>Pause</button></form></details>' if status == "active" else ""
+    stop = f'<details><summary>Cancel membership</summary><form class="gap" method="post" action="{base}/cancel">{hidden}<p class="soft">They can train until the month they paid for ends, and won\'t be charged again.</p><button>Cancel membership</button></form></details>' if status in {"active", "past_due", "paused"} else ""
+    def refund(x):
+        if x["status"] != "paid" or x["refunded"]:
+            return ""
+        return f'<details><summary class="sm soft">Refund {usd(x["amount"])}</summary><form class="gap" method="post" action="{base}/refund">{hidden}<input type="hidden" name="payment" value="{esc(x["id"])}"><p class="soft sm">This sends the money back. It doesn\'t cancel the membership.</p>{code_field()}<button>Refund {usd(x["amount"])}</button></form></details>'
+    face = f'<img class="face" src="{base}/photo" alt="">' if p["photo"] else ""
+    contact = f'{esc(p["emergency_name"])} {esc(p["emergency_phone"])}'.strip() or "Not added"
+    return page(p["name"], (
+        f'<div class="head"><div class="row">{face}<div><h1>{esc(p["name"])}</h1><p style="margin-top:8px">{tag(status)}</p></div></div><div class="row">{acts}</div></div>{notice(said)}'
+        f'<div class="two"><div class="col"><section class="panel"><h2>Details</h2><div style="margin-top:12px">{line("Next payment", next_payment({**p, "drops": drops}) or "None")}{line("Pays with", esc(p["card"]) or "Not saved")}{line("Drop-ins paid", drops)}{line("Email", esc(p["email"]))}{line("Phone", esc(p["phone"]) or "Not added")}{line("Emergency contact", contact)}</div>{pause}{stop}</section>'
+        f'<form class="panel gap" method="post" action="{base}/notes">{hidden}<h2>To do and notes</h2><label class="check"><input type="checkbox" name="waiver" value="1" {"checked" if p["waiver"] else ""}>Waiver done</label><label class="check"><input type="checkbox" name="spond" value="1" {"checked" if p["spond"] else ""}>Added to Spond</label><label>Private notes<textarea name="notes" maxlength="2000">{esc(p["notes"])}</textarea></label><p class="soft sm">Members can\'t see notes.</p><button class="main">Save</button></form></div>'
+        f'<div class="col"><section class="panel"><h2>Payments</h2><div style="margin-top:12px">{payment_lines(payments, manage=refund)}</div></section>'
+        f'<section class="panel"><details><summary>Delete this person\'s details</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This ends any membership right away and erases their profile here. Stripe keeps its payment records.</p>{code_field()}<button>Delete permanently</button></form></details></section></div></div>'), nav=admin_nav(csrf), home="/club")
+
+
+def settings(admins, audit, paused, csrf, said, link=""):
+    hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    rows = "".join(line(day(a["at"], True) + f", {local(a['at']):%I:%M %p}".replace(" 0", " "), f'{esc(a["who"])}: {esc(a["action"])}') for a in audit) or '<p class="soft">Nothing yet.</p>'
+    made = f'<section class="panel good gap"><strong>Send this setup link to them privately. It works once and lasts 24 hours.</strong><input readonly value="{esc(link)}" aria-label="Setup link"></section>' if link else ""
+    return page("Settings", (f'<h1>Settings</h1>{notice(said)}{made}<div class="two"><div class="col"><section class="panel gap"><h2>Admins</h2><div>{"".join(line(esc(a["name"]), esc(a["email"])) for a in admins)}</div><p class="soft">Every admin can do everything, including refunds.</p>'
+        f'<details><summary>Add an admin</summary><form class="gap" method="post" action="/club/admins">{hidden}{field("name", "Name")}{field("email", "Email", kind="email", extra="required maxlength=254")}{code_field()}<button class="main">Create setup link</button></form></details></section>'
+        f'<section class="panel gap"><h2>New payments</h2><p>{"Invites and drop-in links are <strong>paused</strong>. Current members are still charged." if paused else "Invites and drop-in links are working."}</p>{button("/club/links", "Turn links back on" if paused else "Pause all links", csrf, state="on" if paused else "off")}</section>'
+        f'<section class="panel gap"><h2>Emergency</h2><p class="soft">Signs out every member and admin, and pauses all links. Use this if you think someone got in.</p><form class="gap" method="post" action="/club/lockdown">{hidden}{code_field()}<button>Sign everyone out</button></form></section></div>'
+        f'<section class="panel"><h2>Recent changes</h2><div style="margin-top:12px">{rows}</div></section></div>'), nav=admin_nav(csrf), home="/club")

@@ -1,0 +1,266 @@
+"""Private records for memberships: people, links, sign-ins, admins and history.
+
+One SQLite file on the server's private disk. No card numbers are ever stored.
+Sign-in tokens and sessions are stored only as hashes.
+"""
+import base64
+import contextlib
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import struct
+import threading
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS people(id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  phone TEXT NOT NULL DEFAULT '', emergency_name TEXT NOT NULL DEFAULT '', emergency_phone TEXT NOT NULL DEFAULT '',
+  photo BLOB, waiver INTEGER NOT NULL DEFAULT 0, spond INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '',
+  reminders INTEGER NOT NULL DEFAULT 1, customer TEXT UNIQUE, subscription TEXT, status TEXT NOT NULL DEFAULT 'none',
+  period_end INTEGER, resumes INTEGER, retry INTEGER, card TEXT NOT NULL DEFAULT '', member_since INTEGER, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS payments(id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, amount INTEGER NOT NULL, refunded INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL, receipt TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS links(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
+  first_payment INTEGER, sent INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
+  customer TEXT, checkout TEXT, person TEXT);
+CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, subject TEXT NOT NULL, data TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, role TEXT NOT NULL, subject TEXT NOT NULL, csrf TEXT NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS admins(id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password TEXT NOT NULL, totp TEXT NOT NULL, last_step INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS attempts(key TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS attempts_key ON attempts(key, at);
+CREATE TABLE IF NOT EXISTS audit(at INTEGER NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+LINK_SECONDS = 14 * 86400
+TOKEN_SECONDS = {"signin": 900, "email": 3600, "admin": 86400}
+SESSION_SECONDS = {"member": 30 * 86400, "admin": 12 * 3600}
+PERSON_FIELDS = {"name", "email", "phone", "emergency_name", "emergency_phone", "photo", "waiver", "spond", "notes", "reminders",
+                 "customer", "subscription", "status", "period_end", "resumes", "retry", "card", "member_since"}
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def hash_password(password, salt=None):
+    salt = salt or secrets.token_bytes(16)
+    key = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=5, maxmem=64 * 1024 * 1024)
+    return salt.hex() + "$" + key.hex()
+
+
+def check_password(password, saved):
+    salt = bytes.fromhex(saved.split("$")[0])
+    return hmac.compare_digest(hash_password(password, salt), saved)
+
+
+def totp(secret, step):
+    mac = hmac.new(base64.b32decode(secret), struct.pack(">Q", step), hashlib.sha1).digest()
+    at = mac[-1] & 15
+    return f"{(struct.unpack('>I', mac[at:at + 4])[0] & 0x7FFFFFFF) % 10**6:06d}"
+
+
+class Store:
+    def __init__(self, directory, *, clock=time.time):
+        self.directory, self.clock = Path(directory), clock
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.path = self.directory / "members.sqlite3"
+        self.lock = threading.RLock()
+        with self.tx() as db:
+            db.executescript(SCHEMA)
+        with contextlib.suppress(OSError):
+            os.chmod(self.path, 0o600)
+        self.secret = self.setting("secret") or self.setting("secret", secrets.token_hex(32))
+
+    @contextlib.contextmanager
+    def tx(self):
+        with self.lock:
+            db = sqlite3.connect(self.path, timeout=10)
+            try:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("PRAGMA secure_delete=ON")
+                with db:
+                    yield db
+            finally:
+                db.close()
+
+    def now(self):
+        return int(self.clock())
+
+    def rows(self, sql, *args):
+        with self.tx() as db:
+            return [dict(row) for row in db.execute(sql, args)]
+
+    def row(self, sql, *args):
+        found = self.rows(sql, *args)
+        return found[0] if found else None
+
+    def run(self, sql, *args):
+        with self.tx() as db:
+            return db.execute(sql, args).rowcount
+
+    def setting(self, key, value=None):
+        if value is not None:
+            self.run("INSERT OR REPLACE INTO settings VALUES (?,?)", key, value)
+            return value
+        found = self.row("SELECT value FROM settings WHERE key=?", key)
+        return found["value"] if found else None
+
+    # People ------------------------------------------------------------
+    def person(self, pid):
+        return self.row("SELECT * FROM people WHERE id=?", pid)
+
+    def person_by(self, field, value):
+        if field not in {"email", "customer"}:
+            raise ValueError(field)
+        return self.row(f"SELECT * FROM people WHERE {field}=?", value) if value else None
+
+    def add_person(self, name, email, customer):
+        pid = secrets.token_hex(8)
+        self.run("INSERT INTO people(id,name,email,customer,created) VALUES (?,?,?,?,?)", pid, name, email, customer, self.now())
+        return self.person(pid)
+
+    def update(self, pid, **changes):
+        if not changes or set(changes) - PERSON_FIELDS:
+            raise ValueError("Unknown field")
+        self.run(f"UPDATE people SET {','.join(k + '=?' for k in changes)} WHERE id=?", *changes.values(), pid)
+
+    def payments(self, pid):
+        return self.rows("SELECT * FROM payments WHERE person=? ORDER BY at DESC", pid)
+
+    def save_payments(self, pid, payments):
+        with self.tx() as db:
+            for p in payments:
+                db.execute("INSERT OR REPLACE INTO payments VALUES (?,?,?,?,?,?,?,?)",
+                           (p["id"], pid, p["kind"], p["amount"], p["refunded"], p["status"], p["at"], p["receipt"]))
+
+    def delete_person(self, pid):
+        with self.tx() as db:
+            person = db.execute("SELECT email FROM people WHERE id=?", (pid,)).fetchone()
+            db.execute("DELETE FROM sessions WHERE role='member' AND subject=?", (pid,))
+            db.execute("DELETE FROM tokens WHERE subject=?", (pid,))
+            db.execute("DELETE FROM links WHERE person=? OR email=?", (pid, person["email"]))
+            db.execute("DELETE FROM people WHERE id=?", (pid,))
+
+    # Personal links ----------------------------------------------------
+    def new_link(self, kind, name, email, first_payment=None):
+        lid = secrets.token_urlsafe(12)
+        with self.tx() as db:
+            db.execute("UPDATE links SET state='replaced' WHERE kind=? AND email=? AND state='open'", (kind, email))
+            db.execute("INSERT INTO links(id,kind,name,email,first_payment,sent,expires) VALUES (?,?,?,?,?,?,?)",
+                       (lid, kind, name, email, first_payment, self.now(), self.now() + LINK_SECONDS))
+        return self.link(lid)
+
+    def link(self, lid):
+        return self.row("SELECT * FROM links WHERE id=?", lid)
+
+    def link_token(self, link):
+        return link["id"] + "." + hmac.new(self.secret.encode(), f"link:{link['kind']}:{link['id']}".encode(), hashlib.sha256).hexdigest()[:40]
+
+    def open_link(self, kind, token):
+        """The link a person was sent, or None when forged, used, canceled or expired."""
+        link = self.link(token.split(".")[0]) if isinstance(token, str) else None
+        if (link and link["kind"] == kind and hmac.compare_digest(self.link_token(link).encode(), token.encode())
+                and link["state"] == "open" and link["expires"] > self.now()):
+            return link
+        return None
+
+    def waiting(self):
+        return self.rows("SELECT * FROM links WHERE state='open' AND expires>? ORDER BY sent DESC", self.now())
+
+    # One-time tokens and sign-ins ----------------------------------------
+    def new_token(self, purpose, subject, data=""):
+        token = secrets.token_urlsafe(32)
+        with self.tx() as db:
+            db.execute("DELETE FROM tokens WHERE expires<=?", (self.now(),))
+            db.execute("INSERT INTO tokens VALUES (?,?,?,?,?)", (digest(token), purpose, subject, data, self.now() + TOKEN_SECONDS[purpose]))
+        return token
+
+    def peek_token(self, purpose, token):
+        return self.row("SELECT * FROM tokens WHERE hash=? AND purpose=? AND expires>?", digest(token), purpose, self.now())
+
+    def use_token(self, purpose, token):
+        with self.tx() as db:
+            found = db.execute("SELECT * FROM tokens WHERE hash=? AND purpose=? AND expires>?", (digest(token), purpose, self.now())).fetchone()
+            if found and db.execute("DELETE FROM tokens WHERE hash=?", (found["hash"],)).rowcount == 1:
+                return dict(found)
+        return None
+
+    def start_session(self, role, subject):
+        token = secrets.token_urlsafe(32)
+        with self.tx() as db:
+            db.execute("DELETE FROM sessions WHERE expires<=?", (self.now(),))
+            db.execute("INSERT INTO sessions VALUES (?,?,?,?,?)", (digest(token), role, subject, secrets.token_urlsafe(24), self.now() + SESSION_SECONDS[role]))
+        return token
+
+    def session(self, role, token):
+        return self.row("SELECT * FROM sessions WHERE hash=? AND role=? AND expires>?", digest(token), role, self.now()) if token else None
+
+    def end_sessions(self, role=None, subject=None, token=None):
+        if token:
+            self.run("DELETE FROM sessions WHERE hash=?", digest(token))
+        elif subject:
+            self.run("DELETE FROM sessions WHERE role=? AND subject=?", role, subject)
+        else:
+            self.run("DELETE FROM sessions"); self.run("DELETE FROM tokens WHERE purpose IN ('signin','email')")
+
+    def allow(self, key, limit, seconds):
+        """Counts an attempt. False once there are too many."""
+        key = digest(key)
+        with self.tx() as db:
+            db.execute("DELETE FROM attempts WHERE at<?", (self.now() - 86400,))
+            count = db.execute("SELECT COUNT(*) FROM attempts WHERE key=? AND at>?", (key, self.now() - seconds)).fetchone()[0]
+            if count >= limit:
+                return False
+            db.execute("INSERT INTO attempts VALUES (?,?)", (key, self.now()))
+        return True
+
+    def once(self, key):
+        """True the first time only. For emails that must not repeat."""
+        with self.tx() as db:
+            return db.execute("INSERT OR IGNORE INTO sent VALUES (?,?)", (key, self.now())).rowcount == 1
+
+    # Admins --------------------------------------------------------------
+    def save_admin(self, name, email, password, secret):
+        with self.tx() as db:
+            old = db.execute("SELECT id FROM admins WHERE email=?", (email,)).fetchone()
+            aid = old["id"] if old else secrets.token_hex(8)
+            db.execute("INSERT OR REPLACE INTO admins(id,name,email,password,totp) VALUES (?,?,?,?,?)", (aid, name, email, hash_password(password), secret))
+            db.execute("DELETE FROM sessions WHERE role='admin' AND subject=?", (aid,))
+        return aid
+
+    def admin(self, value, field="id"):
+        return self.row(f"SELECT * FROM admins WHERE {'email' if field == 'email' else 'id'}=?", value)
+
+    def check_code(self, aid, code):
+        """Each phone code works once."""
+        code = "".join(c for c in code if c.isdigit())
+        now = self.now() // 30
+        with self.tx() as db:
+            admin = db.execute("SELECT totp,last_step FROM admins WHERE id=?", (aid,)).fetchone()
+            for step in (now - 1, now, now + 1):
+                if admin and step > admin["last_step"] and hmac.compare_digest(totp(admin["totp"], step), code):
+                    db.execute("UPDATE admins SET last_step=? WHERE id=?", (step, aid))
+                    return True
+        return False
+
+    def log(self, who, action):
+        self.run("INSERT INTO audit VALUES (?,?,?)", self.now(), who, action)
+
+    def backup(self, keep=14):
+        folder = self.directory / "backups"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        target = folder / time.strftime("members-%Y%m%d.sqlite3", time.gmtime(self.now()))
+        with self.lock, contextlib.closing(sqlite3.connect(self.path)) as source, contextlib.closing(sqlite3.connect(target)) as copy:
+            source.backup(copy)
+        with contextlib.suppress(OSError):
+            os.chmod(target, 0o600)
+        for old in sorted(folder.glob("members-*.sqlite3"))[:-keep]:
+            old.unlink()
+        return target

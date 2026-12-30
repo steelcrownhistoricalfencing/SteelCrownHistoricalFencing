@@ -1,162 +1,343 @@
-"""Membership checkout, pages and alerts. Synthetic data, no network."""
+"""Memberships end to end against a stand-in Stripe. Synthetic people, no network."""
 from datetime import datetime, timezone
 import hashlib
 import hmac
-from io import BytesIO
+import io
 import json
+from pathlib import Path
+import re
+import tempfile
 import time
-from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock
 from urllib.parse import urlencode
 
-import membership as m
+from PIL import Image
+import stripe
 
-SID = "cs_test_" + "a" * 24
-BASE = "http://localhost:8766"
-WHSEC = "whsec_fake"
+from membership import WEBHOOK, Membership
+from membership_fake import FakeStripe
+from membership_store import totp
+
+BASE, WHSEC = "https://shop.example", "whsec_fake"
 
 
 def at(*parts):
     return int(datetime(*parts, tzinfo=timezone.utc).timestamp())
 
 
+class Browser:
+    def __init__(self, app):
+        self.app, self.jar, self.html = app, {}, ""
+
+    def __call__(self, path, fields=None, *, origin=BASE, raw=None, kind="application/x-www-form-urlencoded", headers=None):
+        path = path.removeprefix(BASE)
+        path, _, query = path.partition("?")
+        body = raw if raw is not None else urlencode(fields).encode() if fields is not None else b""
+        env = {"PATH_INFO": path, "QUERY_STRING": query, "REQUEST_METHOD": "GET" if fields is None and raw is None else "POST", "CONTENT_LENGTH": str(len(body)), "CONTENT_TYPE": kind,
+               "HTTP_ORIGIN": origin, "HTTP_COOKIE": "; ".join(f"{k}={v}" for k, v in self.jar.items()), "wsgi.input": io.BytesIO(body), **(headers or {})}
+        out = {}
+        self.html = b"".join(self.app.handle(env, lambda s, h: out.update(status=int(s[:3]), headers=h))).decode("utf-8", "replace")
+        self.headers, self.to = dict(out["headers"]), dict(out["headers"]).get("Location", "")
+        for name, value in out["headers"]:
+            if name == "Set-Cookie":
+                self.cookie = value
+                k, v = value.split(";")[0].split("=", 1)
+                self.jar[k] = v
+        return out["status"]
+
+    def post(self, path, **fields):
+        """Submit a form on the page currently open, using its security token."""
+        token = re.search(r'name="csrf" value="([^"]+)"', self.html)
+        return self(path, {"csrf": token[1] if token else "", **fields})
+
+
 class MembershipTests(unittest.TestCase):
     def setUp(self):
-        self.now = at(2027, 1, 16, 12)
-        self.env = {"MEMBERSHIP_STRIPE_TEST_KEY": "rk_test_FAKEONLY123", "MEMBERSHIP_BASE_URL": BASE,
-                    "MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET": WHSEC, "SHOP_MAIL_USER": "club@example.invalid", "SHOP_MAIL_PASSWORD": "x"}
-        self.v1, self.send = Mock(), Mock()
-        self.v1.prices.list.return_value = NS(data=[
-            NS(id="price_m", lookup_key=m.MONTHLY_KEY, livemode=False, unit_amount=6000, currency="usd", recurring=NS(interval="month", interval_count=1)),
-            NS(id="price_d", lookup_key=m.DROP_IN_KEY, livemode=False, unit_amount=2000, currency="usd", recurring=None)])
-        self.v1.billing_portal.configurations.list.return_value = NS(data=[
-            NS(id="bpc_1", metadata={m.MARKER: "v1"}, login_page=NS(url="https://billing.stripe.com/p/login/test_x"))])
-        self.v1.customers.list.return_value = NS(data=[])
-        self.v1.checkout.sessions.create.return_value = NS(livemode=False, url="https://checkout.stripe.com/c/pay/x")
-        self.app = m.Membership(self.env, client=NS(v1=self.v1), send=self.send, clock=lambda: self.now)
+        temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
+        self.now, self.sent, self.dir = at(2027, 1, 12, 17), [], temp.name
+        self.fake = FakeStripe(clock=lambda: self.now)
+        self.env = {"MEMBERSHIP_DATA_DIR": temp.name, "MEMBERSHIP_BASE_URL": BASE, "MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET": WHSEC, "SHOP_MAIL_USER": "club@example.com", "SHOP_MAIL_PASSWORD": "x"}
+        self.app = Membership(self.env, client=self.fake, clock=lambda: self.now, background=False, send=lambda u, p, m: self.sent.append((m["To"], m["Subject"], m.get_content())))
+        self.app.billing.set_up()
+        self.store = self.app.store
 
-    def request(self, path=m.JOIN, fields=None, origin=BASE, query="", raw=None, signature=""):
-        body = raw if raw is not None else urlencode(fields or {}).encode(); seen = {}
-        html = b"".join(self.app.handle({"PATH_INFO": path, "REQUEST_METHOD": "POST" if body else "GET", "CONTENT_LENGTH": str(len(body)),
-            "QUERY_STRING": query, "HTTP_ORIGIN": origin, "HTTP_STRIPE_SIGNATURE": signature, "wsgi.input": BytesIO(body)},
-            lambda s, h: seen.update(h, status=int(s[:3])))).decode()
-        return seen, html
+    def invite(self, kind="join", name="Example Fencer", email="fencer@example.com", first=None):
+        return self.app.link_url(self.store.new_link(kind, name, email, first))
 
-    def join(self, **changes):
-        return self.request(fields={"plan": "monthly", "name": "Example Fencer", "email": "Fencer@Example.invalid", **changes})
+    def buy(self, kind="join", **who):
+        """(signed-in browser, person)"""
+        first = who.pop("first", None)
+        name = who.get("name", "Example Fencer")
+        b = Browser(self.app)
+        self.assertEqual(b(self.invite(kind, first=first, **who), {"name": name}), 303, b.html)
+        sid = b.to.rsplit("/", 1)[1]
+        self.fake.complete(sid)
+        self.assertEqual(b("/done?session=" + sid), 303, b.html)
+        b(b.to)
+        return b, self.store.person_by("email", who.get("email", "fencer@example.com"))
 
-    def event(self, kind, thing, before=None, event_id="evt_1", livemode=False):
-        raw = json.dumps({"id": event_id, "type": kind, "livemode": livemode, "data": {"object": thing, "previous_attributes": before}}).encode()
-        stamp = int(time.time())
-        sig = hmac.new(WHSEC.encode(), f"{stamp}.".encode() + raw, hashlib.sha256).hexdigest()
-        return self.request(m.WEBHOOK, raw=raw, signature=f"t={stamp},v1={sig}")[0]["status"]
+    def sub(self, person):
+        return self.store.person(person["id"])["subscription"]
 
-    def test_everyone_is_billed_on_the_first(self):
-        for now, first in ((at(2027, 1, 16), at(2027, 2, 1, 12)), (at(2027, 12, 31, 23), at(2028, 1, 1, 12)),
-                           (at(2027, 1, 1, 11), at(2027, 1, 1, 12)), (at(2027, 1, 1, 12), at(2027, 2, 1, 12))):
-            self.assertEqual(m.next_first(now), first)
-        self.assertEqual(m.first_payment(at(2027, 1, 1, 12))[1], 6000)
-        self.assertEqual(m.first_payment(at(2027, 1, 17))[1], 3000)
-        self.assertEqual(m.first_payment(at(2027, 1, 31, 13))[1], 0)
+    def back(self, b, person):
+        """Sign in again after time passes."""
+        b.jar["__Host-sc_member"] = self.store.start_session("member", person["id"])
 
-    def test_join_opens_a_prorated_subscription(self):
-        seen, _ = self.join()
-        self.assertEqual((seen["status"], seen["Location"]), (303, "https://checkout.stripe.com/c/pay/x"))
-        self.assertIn("https://checkout.stripe.com", seen["Content-Security-Policy"])
-        call = self.v1.checkout.sessions.create.call_args.args[0]
-        self.assertEqual((call["mode"], call["customer_email"]), ("subscription", "fencer@example.invalid"))
-        self.assertEqual(call["line_items"], [{"price": "price_m", "quantity": 1}])
-        self.assertEqual(call["subscription_data"]["billing_cycle_anchor"], at(2027, 2, 1, 12))
-        self.assertEqual(call["subscription_data"]["proration_behavior"], "create_prorations")
-        self.assertNotIn("payment_method_types", call)
+    def admin(self, email="admin@example.com"):
+        b = Browser(self.app)
+        path = "/club/setup/" + self.store.new_token("admin", email, "Admin")
+        self.assertEqual(b(path), 200)
+        self.secret = re.search(r"Enter this key: <strong>(\w+)", b.html)[1]
+        self.assertEqual(b(path, {"password": "correct horse battery", "code": self.code()}), 303, b.html)
+        self.assertEqual(b("/club"), 200)
+        return b
 
-    def test_month_end(self):
-        self.now = at(2027, 1, 31, 20)
-        self.assertIn("nothing today", self.request()[1])
-        self.join()
-        self.assertEqual(self.v1.checkout.sessions.create.call_args.args[0]["subscription_data"]["proration_behavior"], "none")
-        self.now = at(2027, 2, 1, 11)
-        self.assertEqual(self.join()[0]["status"], 503)
+    def code(self):
+        self.now += 30
+        return totp(self.secret, self.now // 30)
 
-    def test_member_cannot_join_twice(self):
-        self.v1.customers.list.return_value = NS(data=[NS(id="cus_1")])
-        for status, code in (("active", 409), ("past_due", 409), ("canceled", 303)):
-            self.v1.subscriptions.list.return_value = NS(data=[NS(status=status, metadata={m.MARKER: "monthly"})])
-            self.assertEqual(self.join()[0]["status"], code, status)
-        self.assertEqual(self.v1.customers.list.call_args.args[0]["email"], "fencer@example.invalid")
+    # Joining
+    def test_join_charges_today_and_every_month_on_that_day(self):
+        b, p = self.buy()
+        fields = next(iter(self.fake.db["sessions"].values()))
+        self.assertNotIn("billing_cycle_anchor", fields["subscription_data"])
+        self.assertEqual((p["status"], p["period_end"], p["card"]), ("active", at(2027, 2, 12, 17), "Visa ending 4242"))
+        for text in ("Welcome to Steel Crown!", "February 12", "$60 paid", "Active member"):
+            self.assertIn(text, b.html)
+        self.assertEqual([s[0] for s in self.sent], ["fencer@example.com", "steelcrownhistoricalfencing@gmail.com"])
+        self.app.finish(fields["id"])
+        self.assertEqual(len(self.sent), 2)
 
-    def test_drop_in_is_one_payment(self):
-        self.assertEqual(self.request(fields={"plan": "drop-in"})[0]["status"], 303)
-        call = self.v1.checkout.sessions.create.call_args.args[0]
-        self.assertEqual((call["mode"], call["line_items"][0]["price"]), ("payment", "price_d"))
-        self.assertNotIn("subscription_data", call)
+    def test_switching_from_spond_starts_later(self):
+        first = at(2027, 1, 25, 17)
+        b = Browser(self.app); b(self.invite(first=first))
+        self.assertIn("Nothing today", b.html); self.assertIn("25th of each month, starting January 25", b.html)
+        _, p = self.buy(first=first)
+        data = next(iter(self.fake.db["sessions"].values()))["subscription_data"]
+        self.assertEqual((data["billing_cycle_anchor"], data["proration_behavior"]), (first, "none"))
+        self.assertEqual((p["period_end"], self.store.payments(p["id"])), (first, []))
 
-    def test_bad_requests(self):
-        for changes in ({"name": ""}, {"email": "nope"}, {"plan": "free"}, {"name": "x" * 101}):
-            self.assertEqual(self.join(**changes)[0]["status"], 400, changes)
-        self.assertEqual(self.request(fields={"plan": "drop-in"}, origin="https://evil.example")[0]["status"], 403)
-        self.v1.checkout.sessions.create.assert_not_called()
-        self.app.starts.extend([self.now] * m.STARTS_PER_HOUR)
-        self.assertEqual(self.join()[0]["status"], 429)
+    def test_links_are_personal_single_use_and_expire(self):
+        url, b = self.invite(), Browser(self.app)
+        self.assertEqual(b(url), 200)
+        for bad in ("/join", url[:-1] + ("0" if url[-1] != "0" else "1"), url.replace("/join/", "/drop-in/"), "/join/x.y", url + "/more"):
+            b(bad); self.assertIn("Come try a class", b.html); self.assertNotIn("$60", b.html)
+        again = self.invite()
+        self.assertEqual((b(url), b(again)), (404, 200))
+        self.now += 14 * 86400
+        self.assertEqual(b(again), 404)
+        self.now -= 14 * 86400
+        self.store.setting("links", "off"); self.assertEqual(b(again), 404); self.store.setting("links", "on")
+        self.buy()
+        used = self.store.row("SELECT * FROM links WHERE state='used'")
+        self.assertEqual(b(self.app.link_url(used)), 404)
 
-    def test_wrong_price_or_live_key_stops_signups(self):
-        self.v1.prices.list.return_value.data[0].unit_amount = 5000
-        self.assertEqual(self.join()[0]["status"], 503)
-        for key in ("", "sk_live_FAKEONLY123", "rk_live_FAKEONLY123"):
-            self.assertFalse(m.Membership({"MEMBERSHIP_STRIPE_TEST_KEY": key}).enabled())
+    def test_no_double_membership_or_double_payment(self):
+        self.buy()
+        b = Browser(self.app)
+        self.assertEqual(b(self.invite(), {"name": "Example Fencer"}), 409)
+        url = self.invite("drop-in", email="other@example.com")
+        b(url, {"name": "Other"}); first = b.to.rsplit("/", 1)[1]
+        b(url, {"name": "Other"}); second = b.to.rsplit("/", 1)[1]
+        self.assertEqual(self.fake.db["sessions"][first]["status"], "expired")
+        self.fake.complete(second)
+        self.assertEqual(b(url, {"name": "Other"}), 409)
 
-    def test_setup_creates_only_what_is_missing(self):
-        self.app.set_up()
-        self.v1.prices.create.assert_not_called(); self.v1.billing_portal.configurations.create.assert_not_called()
+    def test_only_the_paying_browser_is_signed_in(self):
+        b, _ = self.buy()
+        sid = next(iter(self.fake.db["sessions"]))
+        stranger = Browser(self.app); stranger("/done?session=" + sid)
+        self.assertEqual((stranger("/account"), stranger.to), (303, "/account/sign-in"))
+        self.assertEqual(stranger("/done?session=cs_test_" + "a" * 20), 404)
+        copy = Browser(self.app); copy.jar = {k: v for k, v in b.jar.items() if "pay" in k}
+        copy("/done?session=" + sid); self.assertEqual(copy("/account"), 303)
 
-    def test_done_and_manage(self):
-        session = NS(metadata={m.MARKER: "monthly"}, mode="subscription", status="complete", payment_status="paid", customer="cus_1",
-                     created=self.now, amount_total=3000)
-        self.v1.checkout.sessions.retrieve.return_value = session
-        self.v1.billing_portal.sessions.create.return_value = NS(url="https://billing.stripe.com/p/session/x")
-        self.assertIn("Welcome", self.request(m.DONE, query="session=" + SID)[1])
-        self.assertEqual(self.request(m.MANAGE, fields={"session": SID})[0]["Location"], "https://billing.stripe.com/p/session/x")
-        self.now += m.PORTAL_SECONDS + 1
-        self.assertEqual(self.request(m.MANAGE, fields={"session": SID})[0]["status"], 403)
-        session.payment_status = "unpaid"
-        self.assertIn("still processing", self.request(m.DONE, query="session=" + SID)[1])
-        session.status = "open"
-        self.assertIn("haven't been charged", self.request(m.DONE, query="session=" + SID)[1])
-        session.metadata = {}
-        self.assertEqual(self.request(m.DONE, query="session=" + SID)[0]["status"], 404)
-        self.assertEqual(self.request(m.DONE, query="session=<script>")[0]["status"], 404)
+    def test_drop_ins_keep_one_account_and_history(self):
+        b, p = self.buy("drop-in")
+        self.assertIn("1 drop-in", b.html); self.assertEqual(p["status"], "drop_in")
+        self.invite("drop-in"); b("/account"); self.assertIn("Your $20 drop-in is ready to pay", b.html)
+        self.buy("drop-in")
+        b, same = self.buy()
+        self.assertEqual((same["id"], same["status"]), (p["id"], "active"))
+        self.assertIn("2 drop-ins, $40", b.html)
 
-    def test_alerts(self):
-        sub = {"metadata": {m.MARKER: "monthly", "member_name": "Example Fencer"}, "cancel_at_period_end": True}
-        failed = {"parent": {"subscription_details": sub}, "amount_due": 6000, "billing_reason": "subscription_cycle", "next_payment_attempt": 1}
-        cases = [("customer.subscription.created", sub, None, "New member"), ("customer.subscription.updated", sub, {"cancel_at_period_end": False}, "canceled"),
-                 ("customer.subscription.updated", sub, {"items": {}}, None), ("customer.subscription.deleted", sub, None, "ended"),
-                 ("invoice.payment_failed", failed, None, "Payment failed"), ("invoice.payment_failed", {**failed, "billing_reason": "subscription_create"}, None, None),
-                 ("charge.dispute.created", {}, None, "disputed"), ("customer.subscription.created", {"metadata": {}}, None, None)]
-        for i, (kind, thing, before, subject) in enumerate(cases):
-            self.send.reset_mock()
-            self.assertEqual(self.event(kind, thing, before, f"evt_{i}"), 200)
-            if subject is None:
-                self.send.assert_not_called()
-            else:
-                self.assertIn(subject, self.send.call_args.args[2]["Subject"])
+    # Member account
+    def test_sign_in_link_works_once_for_15_minutes(self):
+        self.buy(); b = Browser(self.app)
+        def ask(email="fencer@example.com"):
+            self.sent.clear(); self.assertEqual(b("/account/sign-in", {"email": email}), 200)
+            return re.search(r"https://\S+", self.sent[0][2])[0] if self.sent else None
+        self.assertIsNone(ask("nobody@example.com")); unknown = b.html
+        link = ask(); self.assertEqual(b.html, unknown)
+        self.assertEqual(b(link), 200); self.assertEqual(b("/account"), 303)
+        self.assertEqual(b(link, {}), 303); self.assertEqual(b("/account"), 200)
+        self.assertRegex(b.cookie, r"^__Host-sc_member=.*HttpOnly; SameSite=Lax; Secure$")
+        self.assertEqual(Browser(self.app)(link, {}), 404)
+        late = ask(); self.now += 901; self.assertEqual(b(late, {}), 404)
+        self.now += 3700
+        self.assertTrue(all(ask() for _ in range(4))); self.assertIsNone(ask())
 
-    def test_webhook_retries_duplicates_and_forgeries(self):
-        self.send.side_effect = OSError
-        self.assertEqual(self.event("charge.dispute.created", {}), 503)
-        self.send.side_effect = None
-        self.assertEqual([self.event("charge.dispute.created", {}) for _ in range(2)], [200, 200])
-        self.assertEqual(self.send.call_count, 2)
-        self.assertEqual(self.event("charge.dispute.created", {}, event_id="evt_2", livemode=True), 400)
-        self.assertEqual(self.request(m.WEBHOOK, raw=b"{}", signature="t=1,v1=bad")[0]["status"], 400)
+    def test_cancel_undo_and_end(self):
+        b, p = self.buy()
+        b("/account/cancel"); self.assertIn("until February 12", b.html)
+        self.assertEqual(b.post("/account/cancel"), 303); b(b.to)
+        self.assertIn("You can train until February 12", b.html)
+        self.assertEqual(sum("is canceled" in s[1] for s in self.sent), 1)
+        self.assertEqual(b.post("/account/undo"), 303)
+        self.assertEqual(self.store.person(p["id"])["status"], "active")
+        b("/account/cancel"); b.post("/account/cancel")
+        self.assertEqual(sum("is canceled" in s[1] for s in self.sent), 2)
+        self.now = at(2027, 2, 12, 18); self.fake.renew(self.sub(p)); self.app.tick()
+        self.assertEqual((self.store.person(p["id"])["status"], len(self.store.payments(p["id"]))), ("ended", 1))
 
-    def test_server_ignores_membership_until_configured(self):
+    def test_failed_card_never_cuts_anyone_off(self):
+        b, p = self.buy(); self.sent.clear()
+        self.now = at(2027, 2, 12, 18); self.fake.renew(self.sub(p), ok=False); self.app.tick(); self.app.tick()
+        self.assertEqual([s[1] for s in self.sent], ["[TEST] Your Steel Crown payment didn't go through", "[TEST] Payment failed: Example Fencer"])
+        self.assertEqual(b("/account"), 303); self.back(b, p)
+        b("/account"); self.assertIn("You can keep training", b.html)
+        self.fake.edit("customers", p["customer"], {"card": "0341"})
+        self.assertEqual(b.post("/account/pay-now"), 409)
+        b("/account"); b.post("/account/card"); self.assertTrue(b.to.startswith("https://checkout.stripe.com/card/"))
+        self.fake.edit("customers", p["customer"], {"card": "4242"})
+        b("/account"); self.assertEqual(b.post("/account/pay-now"), 303)
+        self.assertEqual(self.store.person(p["id"])["status"], "active")
+
+    def test_canceling_an_unpaid_month_stops_every_charge(self):
+        b, p = self.buy()
+        self.now = at(2027, 2, 12, 18); self.fake.renew(self.sub(p), ok=False); self.app.tick(); self.back(b, p)
+        b("/account/cancel"); self.assertIn("won't be charged", b.html); b.post("/account/cancel")
+        self.assertEqual(self.store.person(p["id"])["status"], "ended")
+        self.assertEqual([i["status"] for i in self.fake.db["invoices"].values()], ["void"])
+
+    def test_profile_photo_and_email(self):
+        b, p = self.buy(); b("/account/profile")
+        self.assertEqual(b.post("/account/profile", name="New <b>Name</b>", phone="704-555-0100", emergency_name="Pat", emergency_phone="704-555-0101"), 303)
+        b("/account"); self.assertIn("New &lt;b&gt;Name", b.html); self.assertNotIn("<b>Name", b.html); self.assertNotIn("Add an emergency contact", b.html)
+        self.assertEqual(self.store.person(p["id"])["reminders"], 0)
+        b("/account/profile"); self.assertEqual(b.post("/account/profile", name="X", phone="<script>"), 400)
+        b("/account/profile"); token = re.search(r'name="csrf" value="([^"]+)"', b.html)[1]
+        def upload(data):
+            raw = (f'--B\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n{token}\r\n--B\r\nContent-Disposition: form-data; name="photo"; filename="x.jpg"\r\nContent-Type: image/jpeg\r\n\r\n').encode() + data + b"\r\n--B--\r\n"
+            return b("/account/photo", raw=raw, kind="multipart/form-data; boundary=B")
+        picture = io.BytesIO(); image = Image.new("RGB", (900, 600), "red"); exif = image.getexif(); exif[0x010E] = "SECRET-PLACE"; image.save(picture, "JPEG", exif=exif)
+        self.assertEqual(upload(picture.getvalue()), 303, b.html)
+        saved = self.store.person(p["id"])["photo"]
+        self.assertEqual(Image.open(io.BytesIO(saved)).size, (400, 400)); self.assertNotIn(b"SECRET-PLACE", saved)
+        self.assertEqual(upload(b"<svg onload=alert(1)>"), 400)
+        b("/account/profile"); self.sent.clear(); b.post("/account/email", email="new@example.com")
+        self.assertEqual(self.store.person(p["id"])["email"], "fencer@example.com")
+        link = re.search(r"https://\S+", self.sent[0][2])[0]
+        self.assertEqual((self.sent[0][0], b(link), b(link, {})), ("new@example.com", 200, 200))
+        self.assertEqual((self.store.person(p["id"])["email"], self.sent[1][0], b("/account")), ("new@example.com", "fencer@example.com", 303))
+
+    # Keeping people apart
+    def test_members_cannot_reach_others_or_the_club(self):
+        a, _ = self.buy(); _, other = self.buy(name="Other Person", email="other@example.com")
+        self.store.update(other["id"], photo=b"private", notes="secret note")
+        for path in ("/club", f"/club/person/{other['id']}", f"/club/person/{other['id']}/photo", "/club/people.csv", "/club/settings"):
+            self.assertEqual((a(path), a.to), (303, "/club/sign-in"), path)
+        a("/account")
+        for path in ("/club/new/join", f"/club/person/{other['id']}/refund", "/club/lockdown", "/club/admins"):
+            a("/account"); a.post(path, code="000000"); self.assertEqual(a.to, "/club/sign-in", path)
+        a("/account"); self.assertNotIn("Other", a.html); self.assertNotIn("secret note", a.html)
+        a.jar["__Host-sc_admin"] = a.jar["__Host-sc_member"]; self.assertEqual(a("/club"), 303)
+
+    def test_forged_forms_are_refused(self):
+        b, p = self.buy(); b("/account"); token = re.search(r'name="csrf" value="([^"]+)"', b.html)[1]
+        self.assertEqual(b("/account/cancel", {"csrf": "wrong"}), 403)
+        self.assertEqual(b("/account/cancel", {"csrf": token}, origin="https://evil.example"), 403)
+        self.assertEqual(b("/account/cancel", {"csrf": token}, origin="null"), 403)
+        self.assertEqual(self.store.person(p["id"])["status"], "active")
+        b("/account"); csp = b.headers["Content-Security-Policy"]
+        self.assertIn("frame-ancestors 'none'", csp); self.assertNotIn("script-src 'unsafe", csp); self.assertEqual(b.headers["Cache-Control"], "no-store, private")
+
+    # Admins
+    def test_admin_sign_in_needs_password_and_fresh_code(self):
+        self.admin(); b = Browser(self.app)
+        good = {"email": "admin@example.com", "password": "correct horse battery"}
+        code = self.code()
+        self.assertEqual(b("/club/sign-in", {**good, "password": "wrong", "code": code}), 403)
+        self.assertEqual(b("/club/sign-in", {**good, "code": "000000"}), 403)
+        self.assertEqual(b("/club/sign-in", {**good, "code": code}), 303)
+        self.assertEqual(Browser(self.app)("/club/sign-in", {**good, "code": code}), 403)
+        for _ in range(8): b("/club/sign-in", {**good, "code": "111111"})
+        self.assertEqual(b("/club/sign-in", {**good, "code": self.code()}), 429)
+        self.now += 13 * 3600; self.assertEqual(b("/club"), 303)
+        saved = Path(self.dir, "members.sqlite3").read_bytes()
+        for secret in ("correct horse battery", b.jar["__Host-sc_admin"]): self.assertNotIn(secret.encode(), saved)
+
+    def test_admin_sends_and_cancels_links(self):
+        b = self.admin(); b("/club/new/join"); self.sent.clear()
+        self.assertEqual(b.post("/club/new/join", name="New Person", email="new@example.com", first_payment="2027-01-20"), 303, b.html)
+        b(b.to); url = re.search(r'value="(https://[^"]+/join/[^"]+)"', b.html)[1]
+        self.assertIn(url, self.sent[0][2]); self.assertEqual(Browser(self.app)(url), 200)
+        for bad in ("2027-01-12", "2027-03-20", "soon"):
+            b("/club/new/join"); self.assertEqual(b.post("/club/new/join", name="N", email="n@example.com", first_payment=bad), 400, bad)
+        link = self.store.waiting()[0]; b("/club"); self.assertIn("first payment January 20", b.html)
+        self.assertEqual(b.post(f"/club/link/{link['id']}/cancel"), 303); self.assertEqual(Browser(self.app)(url), 404)
+
+    def test_admin_manages_a_member(self):
+        _, p = self.buy(name="=HYPERLINK(1)"); b = self.admin(); page = "/club/person/" + p["id"]
+        b("/club"); self.assertIn("Waiver missing, Add to Spond", b.html); self.assertIn("$60", b.html)
+        b(page); b.post(page + "/notes", waiver="1", notes="Left <handed>"); b(page); self.assertIn("Left &lt;handed&gt;", b.html)
+        b.post(page + "/pause", until="2027-03-01"); self.assertEqual(self.store.person(p["id"])["status"], "paused")
+        self.now = at(2027, 2, 12, 18); self.fake.renew(self.sub(p)); self.assertEqual(len(self.store.payments(p["id"])), 1)
+        b = self.admin(); b(page); b.post(page + "/resume"); self.assertEqual(self.store.person(p["id"])["status"], "active")
+        self.now = at(2027, 3, 12, 18); self.fake.renew(self.sub(p), ok=False); self.app.tick()
+        b = self.admin(); b("/club"); self.assertIn("1 payment needs a look", b.html); b(page); b.post(page + "/waive"); b("/club"); self.assertIn("Everyone is up to date", b.html)
+        b("/club/people.csv"); self.assertIn("'=HYPERLINK", b.html)
+
+    def test_refund_and_delete_need_a_new_code(self):
+        _, p = self.buy(); b = self.admin(); page = "/club/person/" + p["id"]; charge = self.store.payments(p["id"])[0]["id"]
+        b(page); self.assertEqual(b.post(page + "/refund", payment=charge, code="000000"), 403)
+        b(page); code = self.code(); self.assertEqual(b.post(page + "/refund", payment=charge, code=code), 303)
+        self.assertEqual(self.store.payments(p["id"])[0]["refunded"], 6000)
+        b(page); self.assertEqual(b.post(page + "/delete", code=code), 403)
+        b(page); self.assertEqual(b.post(page + "/delete", code=self.code()), 303)
+        self.assertIsNone(self.store.person(p["id"])); self.assertEqual(self.store.rows("SELECT * FROM payments"), [])
+        self.assertEqual(next(iter(self.fake.db["subs"].values()))["status"], "canceled")
+        self.assertNotIn(b"fencer@example.com", Path(self.dir, "members.sqlite3").read_bytes())
+
+    def test_second_admin_and_lockdown(self):
+        member, _ = self.buy(); b = self.admin(); b("/club/settings")
+        self.assertEqual(b.post("/club/admins", name="Cofounder", email="co@example.com", code=self.code()), 200, b.html)
+        path = re.search(r"/club/setup/[\w-]+", b.html)[0]; self.assertEqual(Browser(self.app)(path), 200)
+        b("/club/settings"); self.assertEqual(b.post("/club/lockdown", code=self.code()), 303)
+        self.assertEqual((b("/club"), member("/account")), (303, 303)); self.assertEqual(Browser(self.app)(self.invite()), 404)
+
+    # Stripe messages and schedule
+    def test_webhooks(self):
+        b = Browser(self.app); b(self.invite(), {"name": "Example Fencer"}); sid = b.to.rsplit("/", 1)[1]; self.fake.complete(sid)
+        def event(kind, thing, live=False, secret=WHSEC):
+            raw = json.dumps({"id": "evt_1", "type": kind, "livemode": live, "data": {"object": thing}}).encode(); stamp = int(time.time())
+            sig = hmac.new(secret.encode(), f"{stamp}.".encode() + raw, hashlib.sha256).hexdigest()
+            return b(WEBHOOK, raw=raw, headers={"HTTP_STRIPE_SIGNATURE": f"t={stamp},v1={sig}"}, origin="")
+        self.assertEqual((event("checkout.session.completed", {"id": sid}, secret="whsec_other"), event("checkout.session.completed", {"id": sid}, live=True)), (400, 400))
+        self.assertIsNone(self.store.person_by("email", "fencer@example.com"))
+        self.assertEqual([event("checkout.session.completed", {"id": sid}) for _ in range(2)], [200, 200])
+        p = self.store.person_by("email", "fencer@example.com"); self.assertEqual(p["status"], "active")
+        self.fake.renew(self.sub(p), ok=False); event("invoice.payment_failed", {"customer": p["customer"]}); self.assertEqual(self.store.person(p["id"])["status"], "past_due")
+        self.assertEqual(event("customer.subscription.updated", {"customer": "cus_shop"}), 200)
+
+    def test_reminders_and_backup(self):
+        _, p = self.buy(); self.sent.clear(); self.now = at(2027, 2, 10); self.app.tick(); self.app.tick()
+        self.assertEqual([s[1] for s in self.sent], ["[TEST] Your Steel Crown payment is coming up"])
+        self.assertEqual(len(list(Path(self.dir, "backups").iterdir())), 1)
+        self.fake.renew(self.sub(p)); self.store.update(p["id"], reminders=0); self.sent.clear(); self.now = at(2027, 3, 10); self.app.tick(); self.assertEqual(self.sent, [])
+
+    def test_stripe_trouble_and_wrong_prices(self):
+        next(iter(self.fake.db["prices"].values()))["unit_amount"] = 100; self.app.billing._prices = None
+        b = Browser(self.app); self.assertEqual(b(self.invite(), {"name": "Example Fencer"}), 503)
+        self.fake.v1.customers.create = lambda *a: (_ for _ in ()).throw(stripe.APIConnectionError("secret detail"))
+        self.assertEqual(b(self.invite(email="x@example.com"), {"name": "X"}), 503); self.assertNotIn("secret detail", b.html)
+
+    def test_off_until_configured_and_live_keys_refused(self):
         from server import application_factory
-        for app, status in ((m.Membership({}), "404"), (self.app, "200")):
-            seen = []
-            application_factory(membership=app)({"REQUEST_METHOD": "GET", "PATH_INFO": m.JOIN, "wsgi.input": BytesIO()}, lambda s, h: seen.append(s[:3]))
-            self.assertEqual(seen, [status])
+        for key in ("", "sk_live_FAKEONLY123", "rk_live_FAKEONLY123"):
+            off = Membership({"MEMBERSHIP_STRIPE_TEST_KEY": key, "MEMBERSHIP_DATA_DIR": self.dir}); self.assertFalse(off.handles("/club"))
+        for app, status in ((off, "404"), (self.app, "303")):
+            seen = []; application_factory(membership=app)({"REQUEST_METHOD": "GET", "PATH_INFO": "/club", "wsgi.input": io.BytesIO()}, lambda s, h: seen.append(s[:3])); self.assertEqual(seen, [status])
 
 
 if __name__ == "__main__":
