@@ -563,4 +563,5 @@ Members join only through a personal link from the club dashboard. $60 is charge
 - **Restricted key:** write access to Customers, Subscriptions, Products, Prices, Checkout Sessions, Customer portal, Invoices and Refunds, and read access to Charges.
 - **Webhook:** `/api/membership/webhook` with `MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET`. Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created`, `radar.early_fraud_warning.created`.
 - **Stripe dashboard settings, not controlled here:** after all retries fail, leave the subscription past due (never cancel); turn on receipts and expiring-card emails; turn on bank debits.
-- **Not done yet:** a run against Stripe's test mode, automatic off-server backups, sales tax, and live mode.
+- **Checked against Stripe's test mode with test clocks (2026-12-30):** first charge, later start date, renewal, pause, resume, cancel, undo, end, decline, new card, waive and refund. Stripe's hosted payment page must be checked by hand.
+- **Not done yet:** automatic off-server backups, sales tax, and live mode.

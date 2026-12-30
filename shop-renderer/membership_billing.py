@@ -9,11 +9,14 @@ import threading
 import stripe as stripe_sdk
 
 from checkout import CheckoutError
+from storefront import SITE
 
 API_VERSION = "2026-12-16.endive"
 MONTHLY, DROP_IN = 6000, 2000
 MONTHLY_KEY, DROP_IN_KEY = "steel_crown_monthly_v1", "steel_crown_drop_in_v1"
 MARKER = "steel_crown_membership"
+BRANDING = {"display_name": "Steel Crown Historical Fencing", "background_color": "#0c0c0e", "button_color": "#a0394a", "border_style": "rounded",
+            "icon": {"type": "url", "url": SITE + "/assets/Logo.png"}}
 KEY = re.compile(r"(rk|sk)_test_[A-Za-z0-9_]{10,}")
 SESSION = re.compile(r"cs_test_[A-Za-z0-9]{10,200}")
 CHECKOUT_SECONDS = 1860
@@ -112,7 +115,7 @@ class Billing:
                                                           {"idempotency_key": "customer-" + link["id"]}))["id"]
         self.store.run("UPDATE links SET customer=?, name=? WHERE id=?", customer, name, link["id"])
         now = self.store.now()
-        fields = {"customer": customer, "client_reference_id": link["id"], "metadata": {MARKER: link["kind"]},
+        fields = {"customer": customer, "client_reference_id": link["id"], "metadata": {MARKER: link["kind"]}, "branding_settings": BRANDING,
                   "success_url": base + "/done?session={CHECKOUT_SESSION_ID}",
                   "cancel_url": f"{base}/{link['kind']}/{self.store.link_token(link)}", "expires_at": now + CHECKOUT_SECONDS}
         if link["kind"] == "join":
