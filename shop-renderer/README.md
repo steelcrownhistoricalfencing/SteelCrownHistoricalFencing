@@ -549,3 +549,13 @@ directory (upload them at `/owner/artwork` and `/owner/jacket-front`).
   name and compares Printful's files with ours. It cannot confirm an order.
 - If the artwork or layout changes, change `VERSION` in `named_jacket.py`,
   because Printful caches files by URL.
+
+## Memberships and drop-ins (test version)
+
+`membership.py` serves `/membership`: a $60 monthly membership billed on the 1st (12:00 UTC, with a partial first month) and a $20 one-time drop-in. Stripe holds all members, cards, payments and retries; nothing is stored here. It refuses live keys, and every path returns 404 unless `MEMBERSHIP_STRIPE_TEST_KEY` is set. Class sign-ups stay in Spond.
+
+- **Try it locally:** add `MEMBERSHIP_STRIPE_TEST_KEY=rk_test_...` to `~/.steelcrown/keys.env`, then run `python membership_local.py`. It creates the two test prices and the member portal settings if they are missing.
+- **Restricted key permissions:** Customers and Subscriptions read; Products, Prices, Checkout Sessions and Customer portal write.
+- **Club alerts:** send the events in `membership.EVENTS` to `/api/membership/webhook` and set `MEMBERSHIP_STRIPE_TEST_WEBHOOK_SECRET`. Emails use the `SHOP_MAIL_*` settings and are skipped without them.
+- **Stripe dashboard settings, not controlled by this code:** after all payment retries fail, leave the subscription past due (never cancel); email customers about failed payments; turn on bank debits if wanted.
+- **Before going live:** decide on sales tax, stop each member's Spond auto-pay, and add live-mode support as a separate reviewed change.
