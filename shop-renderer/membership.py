@@ -37,7 +37,8 @@ WEBHOOK = "/api/membership/webhook"
 ROUTES = re.compile(r"/(join|drop-in|done|account|club)(/.*)?")
 PHONE = re.compile(r"[0-9+().\- x]{0,30}")
 PHOTO_BYTES = 8 * 1024 * 1024
-NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "album": "The album is on their account.", "album-plain": "The album is on their account, but Google didn't give us a preview picture.", "album-removed": "The album is off their account. It's still in your Google Photos.",
+NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "album": "The album is added.", "album-plain": "The album is added, but Google didn't give us a preview picture.", "album-removed": "The album is off their account. It's still in your album list.",
+           "album-saved": "Saved. Everyone you ticked can see the album.", "album-deleted": "The album is off everyone's account. It's still in your Google Photos.",
            "coaching-shared": "Saved. They can see this note on their account.", "coaching-private": "Saved. Only admins can see this note.", "coaching-deleted": "The note is deleted.",
            "their-ratings": "Their HEMA Ratings are linked. Check that the name matches.", "their-ratings-removed": "Their HEMA Ratings are removed.", "ratings": "Your HEMA Ratings are linked.", "ratings-removed": "Your HEMA Ratings are removed.",
            "email-sent": "Check your new email for a confirmation link.", "email": "Your email is changed.", "undo": "Welcome back! Your membership continues as before.",
@@ -317,7 +318,7 @@ class Request:
                 elif name:
                     self.fields[name] = (part.get_payload(decode=True) or b"").decode()
         else:
-            self.fields = {k: v[0].strip() for k, v in parse_qs(raw.decode(), max_num_fields=20, keep_blank_values=True).items()}
+            self.fields = {k: v[0].strip() for k, v in parse_qs(raw.decode(), max_num_fields=500 if self.path.startswith("/club/albums") else 20, keep_blank_values=True).items()}
 
     def signed_in(self, role):
         session = self.store.session(role, self.get_cookie(role))
@@ -474,7 +475,7 @@ class Request:
             if page == "cancel" and person["status"] in {"active", "past_due", "paused"}:
                 return self.send(pages.cancel(person, csrf))
             if page == "album":
-                return self.cover(pid)
+                return self.cover(self.query.get("id", ""), pid)
             if page == "photo" and person["photo"]:
                 return self.send(person["photo"], content="image/jpeg")
             return self.go("/account")
@@ -526,21 +527,23 @@ class Request:
             return self.go("/account/profile?notice=email-sent")
         raise CheckoutError(404, "That page doesn't exist.")
 
-    def cover(self, pid):
-        """An album's saved cover, only for the person it belongs to."""
-        picture = self.store.album_cover(pid, self.query.get("id", ""))
+    def cover(self, album, pid=None):
+        """An album's saved cover. Members can only see covers of albums they're in."""
+        picture = self.store.album_cover(album, pid)
         if not picture:
             raise CheckoutError(404, "That picture doesn't exist.")
         return self.send(picture, content="image/jpeg")
 
-    def add_album(self, pid, admin):
+    def add_album(self, admin):
+        """The album for a pasted link, new or already listed. Returns (album ID, whether it has a cover)."""
         url, title = self.fields.get("link", ""), self.text("title", "album name", 80, required=False)
         if not google.LINK.fullmatch(url):
             raise CheckoutError(400, "That doesn't look like a shared album link. In Google Photos, open the album, choose Share, then Create link, and copy that.")
+        known = self.store.row("SELECT id, cover IS NOT NULL AS has_cover FROM albums WHERE url=?", url)
+        if known:
+            return known["id"], bool(known["has_cover"])
         if not self.store.allow("album:" + admin["id"], 100, 3600):
             raise CheckoutError(429, "That's a lot of albums. Please wait an hour.")
-        if self.store.row("SELECT 1 FROM albums WHERE person=? AND url=?", pid, url):
-            raise CheckoutError(409, "They already have that album.")
         try:
             found = self.app.albums(url)
         except google.Gone:
@@ -548,8 +551,38 @@ class Request:
         except (OSError, ValueError) as error:
             LOG.warning("Google Photos couldn't be read (%s).", type(error).__name__)
             found = {"title": "", "cover": None}  # The link still works without a preview.
-        self.store.run("INSERT OR IGNORE INTO albums VALUES (?,?,?,?,?,?)", secrets.token_hex(8), pid, self.store.now(), title or found["title"] or "Photos", url, found["cover"])
-        return "album" if found["cover"] else "album-plain"
+        return self.store.add_album(title or found["title"] or "Photos", url, found["cover"]), bool(found["cover"])
+
+    def ticked(self):
+        return [name[2:] for name, value in self.fields.items() if name.startswith("p_") and value == "1"]
+
+    def club_albums(self, album, action, admin, csrf, said):
+        store, who = self.store, admin["name"]
+        if not album:
+            if self.method == "GET":
+                return self.send(pages.albums(store.albums(), store.album_people(), self.people(), csrf, said))
+            aid, cover = self.add_album(admin)
+            store.put_in_album(aid, self.ticked())
+            store.log(who, "added a photo album")
+            return self.go("/club/albums?notice=" + ("album" if cover else "album-plain"))
+        found = next((a for a in store.albums() if a["id"] == album), None)
+        if not found:
+            raise CheckoutError(404, "We couldn't find that album.")
+        if self.method == "GET":
+            if action == "cover":
+                return self.cover(album)
+            if not action:
+                return self.send(pages.album(found, store.album_people().get(album, set()), self.people(), csrf))
+        elif action == "save":
+            store.run("UPDATE albums SET title=? WHERE id=?", self.text("title", "album name", 80), album)
+            store.put_in_album(album, self.ticked(), only=True)
+            store.log(who, f"changed who is in the album {self.fields['title'].strip()}")
+            return self.go("/club/albums?notice=album-saved")
+        elif action == "delete":
+            store.run("DELETE FROM albums WHERE id=?", album)
+            store.log(who, f"removed the album {found['title']}")
+            return self.go("/club/albums?notice=album-deleted")
+        raise CheckoutError(404, "That page doesn't exist.")
 
     def link_ratings(self, pid, who, limit):
         """Members link their own page, and admins can do it for them."""
@@ -663,6 +696,8 @@ class Request:
                     store.run("UPDATE links SET state='canceled' WHERE id=? AND state='open'", item)
                 store.log(who, f"canceled a link for {link['name']}")
                 return self.go("/club?notice=link-canceled")
+        if page == "albums":
+            return self.club_albums(item, action, admin, csrf, said)
         if page == "person":
             return self.club_person(item, action, admin, csrf, said)
         if page in {"people.csv", "payments.csv"} and not post:
@@ -741,24 +776,22 @@ class Request:
         if self.method == "GET":
             if action == "photo" and person["photo"]:
                 return self.send(person["photo"], content="image/jpeg")
-            if action == "album":
-                return self.cover(pid)
             if action:
                 raise CheckoutError(404, "That page doesn't exist.")
-            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now(), self.app.ratings_on(), store.coaching(pid, shared_only=False), store.albums(pid)))
+            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now(), self.app.ratings_on(), store.coaching(pid, shared_only=False), store.albums(pid), store.albums()))
         back = f"/club/person/{pid}?notice="
         if action == "notes":
             notes = self.fields.get("notes", "").replace("\r\n", "\n")[:2000]
             store.update(pid, notes=notes, waiver=int(self.fields.get("waiver") == "1"), spond=int(self.fields.get("spond") == "1"))
             return self.go(back + "saved")
         if action == "album":
-            said = self.add_album(pid, admin)
+            aid, cover = (self.fields["album"], True) if self.fields.get("album") else self.add_album(admin)
+            store.put_in_album(aid, [pid])
             store.log(who, f"added a photo album for {person['name']}")
-            return self.go(back + said)
+            return self.go(back + ("album" if cover else "album-plain"))
         if action == "album-remove":
-            if not store.run("DELETE FROM albums WHERE id=? AND person=?", self.fields.get("id", ""), pid):
-                raise CheckoutError(404, "That album is already gone.")
-            store.log(who, f"removed a photo album for {person['name']}")
+            store.run("DELETE FROM album_people WHERE album=? AND person=?", self.fields.get("id", ""), pid)
+            store.log(who, f"took {person['name']} out of a photo album")
             return self.go(back + "album-removed")
         if action == "coaching":
             note, share = self.fields.get("note", "").replace("\r\n", "\n").strip(), self.fields.get("share")

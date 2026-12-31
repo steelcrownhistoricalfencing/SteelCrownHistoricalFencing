@@ -26,8 +26,9 @@ CREATE TABLE IF NOT EXISTS payments(id TEXT PRIMARY KEY, person TEXT NOT NULL RE
   kind TEXT NOT NULL, amount INTEGER NOT NULL, refunded INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS coaching(id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
   at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, shared INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS albums(id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
-  at INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, cover BLOB, UNIQUE(person, url));
+CREATE TABLE IF NOT EXISTS albums(id TEXT PRIMARY KEY, at INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL UNIQUE, cover BLOB);
+CREATE TABLE IF NOT EXISTS album_people(album TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+  person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE, PRIMARY KEY(album, person));
 CREATE TABLE IF NOT EXISTS links(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
   first_payment INTEGER, sent INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
   customer TEXT, checkout TEXT, person TEXT);
@@ -167,11 +168,35 @@ class Store:
         self.run("INSERT INTO coaching VALUES (?,?,?,?,?,?)", secrets.token_hex(8), pid, self.now(), who, text, int(shared))
 
     # Photo albums --------------------------------------------------------
-    def albums(self, pid):
-        return self.rows("SELECT id, at, title, url, cover IS NOT NULL AS has_cover FROM albums WHERE person=? ORDER BY at DESC, rowid DESC", pid)
+    def albums(self, pid=None):
+        """Newest first: the club's whole list, or only the ones a person is in."""
+        mine = "WHERE id IN (SELECT album FROM album_people WHERE person=?)" if pid else ""
+        return self.rows(f"SELECT id, at, title, url, cover IS NOT NULL AS has_cover FROM albums {mine} ORDER BY at DESC, rowid DESC", *([pid] if pid else []))
 
-    def album_cover(self, pid, album):
-        found = self.row("SELECT cover FROM albums WHERE id=? AND person=?", album, pid)
+    def album_people(self):
+        """{album: {person, ...}}"""
+        found = {}
+        for r in self.rows("SELECT * FROM album_people"):
+            found.setdefault(r["album"], set()).add(r["person"])
+        return found
+
+    def add_album(self, title, url, cover):
+        aid = secrets.token_hex(8)
+        self.run("INSERT INTO albums VALUES (?,?,?,?,?)", aid, self.now(), title, url, cover)
+        return aid
+
+    def put_in_album(self, album, people, *, only=False):
+        """Adds people to an album. With only, everyone else is taken out."""
+        with self.tx() as db:
+            if only:
+                db.execute("DELETE FROM album_people WHERE album=?", (album,))
+            for pid in people:
+                db.execute("INSERT OR IGNORE INTO album_people SELECT ?, id FROM people WHERE id=?", (album, pid))
+
+    def album_cover(self, album, pid=None):
+        if pid and not self.row("SELECT 1 FROM album_people WHERE album=? AND person=?", album, pid):
+            return None
+        found = self.row("SELECT cover FROM albums WHERE id=?", album)
         return found and found["cover"]
 
     # Personal links ----------------------------------------------------

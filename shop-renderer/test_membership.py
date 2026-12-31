@@ -496,19 +496,32 @@ class MembershipTests(unittest.TestCase):
         a(page); self.confirm(a, page + "/delete"); self.assertEqual(self.store.rows("SELECT * FROM coaching"), [])
 
     def test_photo_albums(self):
-        b, p = self.buy(); other, q = self.buy(name="Other", email="other@example.com"); a = self.admin(); page = "/club/person/" + p["id"]; asked = []
+        b, p = self.buy(); other, q = self.buy(name="Other", email="other@example.com"); a = self.admin(); page, asked = "/club/person/" + p["id"], []
         self.app.albums = lambda url: (asked.append(url), {"title": "Fall <b>Open</b>", "cover": b"jpeg-bytes"})[1]
         for bad in ("http://photos.app.goo.gl/abcdefgh1", "https://photos.app.goo.gl.evil.example/abcdefgh1", "https://evil.example/https://photos.app.goo.gl/abcdefgh1", "https://photos.google.com/album/abcdefghijkl", "javascript:alert(1)", "https://photos.app.goo.gl/abc@evil.example"):
-            a(page); self.assertEqual(a.post(page + "/album", link=bad), 400, bad)
+            for path in (page + "/album", "/club/albums"): a(page); self.assertEqual(a.post(path, link=bad), 400, bad)
         self.assertEqual(asked, []); good = "https://photos.app.goo.gl/abcdefgh1"; a(page); self.assertEqual(a.post(page + "/album", link=good), 303, a.html)
-        a(page); self.assertEqual(a.post(page + "/album", link=good), 409); b("/account"); self.assertIn("Fall &lt;b&gt;Open", b.html); self.assertIn(good, b.html)
+        b("/account"); self.assertIn("Fall &lt;b&gt;Open", b.html); self.assertIn(good, b.html)
         cover = re.search(r"/account/album\?id=\w+", b.html)[0]; self.assertEqual((b(cover), b.html, b.headers["Content-Type"]), (200, "jpeg-bytes", "image/jpeg"))
-        self.assertEqual((other(cover), Browser(self.app)(cover)), (404, 303)); other("/account"); self.assertNotIn(good, other.html); self.assertEqual(a(cover.replace("/account", page)), 200)
+        self.assertEqual((other(cover), Browser(self.app)(cover)), (404, 303)); other("/account"); self.assertNotIn(good, other.html)
+        a(page); self.assertEqual(a.post(page + "/album-remove", id=self.store.albums()[0]["id"]), 303); b("/account"); self.assertNotIn(good, b.html); self.assertEqual(b(cover), 404); self.assertEqual(len(self.store.albums()), 1)
         self.app.albums = lambda url: (_ for _ in ()).throw(OSError()); a(page); self.assertEqual(a.post(page + "/album", link=good + "2", title="Summer"), 303); b("/account"); self.assertIn("Summer", b.html)
         self.app.albums = lambda url: (_ for _ in ()).throw(google.Gone()); a(page); self.assertEqual(a.post(page + "/album", link=good + "3"), 404)
-        b("/account"); b.post(page + "/album", link=good + "4"); self.assertEqual(b.to, "/club/sign-in")
-        album = self.store.albums(p["id"])[0]["id"]; a(page); self.assertEqual(a.post(f"/club/person/{q['id']}/album-remove", id=album), 404); a(page); self.assertEqual(a.post(page + "/album-remove", id=album), 303)
-        self.assertEqual(len(self.store.albums(p["id"])), 1); a(page); self.confirm(a, page + "/delete"); self.assertEqual(self.store.rows("SELECT * FROM albums"), [])
+        a(page); self.confirm(a, page + "/delete"); self.assertEqual((len(self.store.albums()), self.store.album_people()), (2, {}))
+
+    def test_album_list_and_who_was_there(self):
+        people = [self.buy(name=n, email=n.lower() + "@example.com") for n in ("Ana", "Ben", "Cam")]; a = self.admin(); good = "https://photos.app.goo.gl/abcdefgh1"
+        self.app.albums = lambda url: {"title": "Fall Open", "cover": b"jpeg-bytes"}; sees = lambda: [(b("/account"), good in b.html)[1] for b, _ in people]
+        (_, ana), (_, ben), (_, cam) = people; a("/club/albums"); self.assertIn("No albums yet", a.html)
+        self.assertEqual(a.post("/club/albums", link=good, **{"p_" + ana["id"]: "1", "p_" + ben["id"]: "1", "p_nobody": "1"}), 303, a.html); self.assertEqual(sees(), [True, True, False])
+        a("/club/albums"); self.assertIn("Ana, Ben", a.html); album = "/club/albums/" + self.store.albums()[0]["id"]; self.assertEqual(a(album + "/cover"), 200)
+        a(album); self.assertEqual(a.html.count("checked"), 2); self.assertEqual(a.post(album + "/save", title="Fall Open 2026", **{"p_" + cam["id"]: "1"}), 303); self.assertEqual(sees(), [False, False, True])
+        page = "/club/person/" + ana["id"]; a(page); self.assertIn("Choose from your albums", a.html); self.assertEqual(a.post(page + "/album", album=album.split("/")[-1]), 303); self.assertEqual(sees(), [True, False, True])
+        a("/club/albums"); a.post("/club/albums", link=good, **{"p_" + ben["id"]: "1"}); self.assertEqual((sees(), len(self.store.albums())), ([True, True, True], 1))
+        b = people[1][0]
+        for path in ("/club/albums", album, album + "/cover"): self.assertEqual((b(path), b.to), (303, "/club/sign-in"))
+        for path in ("/club/albums", album + "/save", album + "/delete"): b("/account"); b.post(path, link=good + "9", title="x"); self.assertEqual(b.to, "/club/sign-in")
+        a(album); self.assertEqual(a.post(album + "/delete"), 303); self.assertEqual((sees(), self.store.album_people()), ([False] * 3, {}))
 
     def test_album_previews_only_use_google(self):
         meta = '<meta property="og:title" content="Fall Open · Dec 5"><meta property="og:image" content="%s">'; cover = "https://lh3.googleusercontent.com/pw/abcDEF_123=w600-h315-p-k"

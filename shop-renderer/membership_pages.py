@@ -26,10 +26,11 @@ button,.btn{font:inherit;min-height:44px;border-radius:8px;border:1px solid var(
 .alert{background:#2c2413;border-color:#6d5520;display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}.alert>div{flex:1 1 300px}.good{background:#15291a;border-color:#2f6a3c}
 table{width:100%;border-collapse:collapse}th{text-align:left;font-size:14px;color:var(--soft);font-weight:500;padding:8px 10px}td{padding:12px 10px;border-top:1px solid var(--line);overflow-wrap:anywhere}td a{color:var(--ink);font-weight:600;text-underline-offset:4px}
 .tag{display:inline-flex;gap:7px;align-items:center;font-weight:600;font-size:14px;white-space:nowrap}.tag::before{content:attr(data-i);width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;background:var(--c);color:#0c0c0e;font-weight:800}.ok{--c:#57c06a}.warn{--c:#fab219}.calm{--c:#9aa3b5}.plain{--c:#e6e6ea}.blue{--c:#7fb0e8}
-.filters a[aria-current]{background:var(--ink);color:#111}input,textarea{font:inherit;color:inherit;background:#0c0c0e;border:1px solid #5a5a65;border-radius:8px;min-height:46px;padding:10px 12px;width:100%}input[type=checkbox]{width:22px;min-height:22px;flex:none}textarea{min-height:110px}label{display:grid;gap:6px;font-weight:600;font-size:15px}label.check{display:flex;gap:10px;align-items:center;font-weight:500}
+.filters a[aria-current]{background:var(--ink);color:#111}input,textarea,select{font:inherit;color:inherit;background:#0c0c0e;border:1px solid #5a5a65;border-radius:8px;min-height:46px;padding:10px 12px;width:100%}input[type=checkbox]{width:22px;min-height:22px;flex:none}textarea{min-height:110px}label{display:grid;gap:6px;font-weight:600;font-size:15px}label.check{display:flex;gap:10px;align-items:center;font-weight:500}
 .pass{aspect-ratio:1.6;background:linear-gradient(135deg,#2b2b31,#08080a 62%);border:1px solid #5b5b64;border-radius:18px;padding:clamp(16px,3vw,28px);display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}.pass .logo{position:absolute;right:4%;top:6%;width:46%;mix-blend-mode:screen;opacity:.62}.pass>div{display:flex;gap:14px;align-items:center;z-index:1}.pass strong{font-size:clamp(24px,4vw,36px);display:block;overflow-wrap:anywhere}.face{width:72px;height:72px;border-radius:50%;object-fit:cover;border:2px solid #c3c4c8;flex:none}
 .line{display:flex;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap}.line>*{overflow-wrap:anywhere}.hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(180px,.8fr);gap:24px;align-items:center}.hero img{mix-blend-mode:screen;width:min(100%,320px);justify-self:center}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}details form{margin-top:10px}
 .albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px;margin-top:16px}.album a{color:var(--ink);text-decoration:none;display:grid;gap:8px;font-size:15px}.album a:hover strong{text-decoration:underline}.album img,.album .blank{width:100%;aspect-ratio:1.9;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:var(--up);display:grid;place-items:center;color:var(--soft)}
+fieldset{border:0;padding:0;margin:0}legend{font-weight:600;font-size:15px;padding:0 0 6px}.ticks{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:0 14px}.ticks .check{min-height:44px}.wide{width:100%;border-radius:8px}
 .note{border-top:1px solid var(--line);padding:14px 0 4px;margin-top:14px;display:grid;gap:6px}.note .text{white-space:pre-wrap;overflow-wrap:anywhere}
 .rates{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:18px;margin:16px 0}.rates>div{display:flex;flex-direction:column;border-left:3px solid #a0394a;padding-left:14px}.rates .sm:first-child{flex:1}
 @media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}@media(max-width:640px){thead{display:none}tr{display:grid;grid-template-columns:1fr auto;padding:8px 0;border-top:1px solid var(--line)}td{border:0;padding:3px 0}td:nth-child(even){text-align:right}td:last-child{grid-column:1/-1;text-align:left}td:empty{display:none}.hero{grid-template-columns:1fr}.hero img{width:180px;grid-row:1;justify-self:start}}
@@ -198,13 +199,13 @@ def coaching_list(notes, manage=None):
     return "".join(map(one, notes[:3])) + rest
 
 
-def album_grid(albums, covers, manage=None):
-    """Newest four first, with the rest one tap away. covers is the page that serves this person's pictures."""
+def album_grid(albums, cover, manage=None, link=None, show=4):
+    """Newest first, with the rest one tap away. cover and link turn an album into addresses."""
     def one(a):
-        picture = f'<img src="{covers}?id={a["id"]}" alt="" loading="lazy">' if a["has_cover"] else '<span class="blank">Photos</span>'
-        return f'<div class="album"><a href="{esc(a["url"])}" rel="noopener noreferrer" target="_blank">{picture}<strong>{esc(a["title"])}</strong></a>{manage(a) if manage else ""}</div>'
-    rest = f'<details><summary>Show {len(albums) - 4} more</summary><div class="albums">{"".join(map(one, albums[4:]))}</div></details>' if len(albums) > 4 else ""
-    return f'<div class="albums">{"".join(map(one, albums[:4]))}</div>{rest}' if albums else ""
+        picture = f'<img src="{cover(a)}" alt="" loading="lazy">' if a["has_cover"] else '<span class="blank">Photos</span>'
+        return f'<div class="album"><a {link(a) if link else f'href="{esc(a["url"])}" rel="noopener noreferrer" target="_blank"'}>{picture}<strong>{esc(a["title"])}</strong></a>{manage(a) if manage else ""}</div>'
+    rest = f'<details><summary>Show {len(albums) - show} more</summary><div class="albums">{"".join(map(one, albums[show:]))}</div></details>' if len(albums) > show else ""
+    return f'<div class="albums">{"".join(map(one, albums[:show]))}</div>{rest}' if albums else ""
 
 
 def account(p, payments, csrf, said, waiting, now, ratings=False, notes=(), albums=()):
@@ -233,7 +234,7 @@ def account(p, payments, csrf, said, waiting, now, ratings=False, notes=(), albu
     waiver = "" if p["waiver"] else f'<section class="panel gap"><h2>Waiver</h2><p class="soft">Haven\'t signed yet? Everyone needs one before training. We\'ll mark it once we have it.</p><p><a class="btn" href="{SITE}/Waiver/">Open the waiver</a></p></section>'
     rated = "" if not ratings else ratings_card(p) if p["hema_id"] else '<p class="soft sm">Do you compete? <a href="/account/profile#ratings">Show your HEMA Ratings here</a></p>'
     coached = f'<section class="panel"><h2>Coaching notes</h2>{coaching_list(notes)}</section>' if notes else ""
-    photos = f'<section class="panel"><h2>Your photos</h2>{album_grid(albums, "/account/album")}</section>' if albums else ""
+    photos = f'<section class="panel"><h2>Your photos</h2>{album_grid(albums, lambda a: "/account/album?id=" + a["id"])}</section>' if albums else ""
     return page("Your account", (
         f'<div><h1>Welcome, {esc(p["name"].split()[0])}</h1><p class="soft" style="margin-top:8px">{hello}</p></div>{notice(said)}{alert}{todo}'
         f'<div class="two"><div class="col"><div class="pass"><img class="logo" src="{LOGO}" alt="">{tag(status, "Active member" if status == "active" else None)}<div>{face}<span><strong>{esc(p["name"])}</strong><span class="soft">{since}</span></span></div></div>{rated}{coached}{waiver}</div>'
@@ -267,7 +268,7 @@ def profile(p, csrf, said, ratings=False):
 
 # Club dashboard ------------------------------------------------------------------
 def admin_nav(csrf):
-    return '<a href="/club">People</a><a href="/club/settings">Settings</a>' + button("/club/sign-out", "Sign out", csrf)
+    return '<a href="/club">People</a><a href="/club/albums">Albums</a><a href="/club/settings">Settings</a>' + button("/club/sign-out", "Sign out", csrf)
 
 
 def admin_sign_in(error=""):
@@ -340,6 +341,38 @@ def dashboard(people, months, waiting, csrf, said, query, pick, now, mail):
         f'<div class="row filters" style="margin:16px 0 10px">{filters}</div>{table}</section><div class="row">{button("/club/refresh", "Refresh from Stripe", csrf)}<a class="btn" href="/club/people.csv">Download people</a><a class="btn" href="/club/payments.csv">Download payments</a></div>'), nav=admin_nav(csrf), home="/club")
 
 
+ALBUM_FIELDS = ('<p class="soft">In Google Photos, open the album, choose Share, then Create link. Anyone who has that link can open the album.</p>'
+                + field("link", "Album link", kind="url", extra='required maxlength=500 placeholder="https://photos.app.goo.gl/..."') + field("title", "Name (leave empty to use the album's name)", extra="maxlength=80"))
+club_cover = lambda a: f'/club/albums/{a["id"]}/cover'
+
+
+def tick_people(people, inside=()):
+    """A checkbox for each person. Former members are tucked away unless they're already in."""
+    box = lambda p: f'<label class="check"><input type="checkbox" name="p_{p["id"]}" value="1" {"checked" if p["id"] in inside else ""}>{esc(p["name"])}</label>'
+    main = [p for p in people if p["status"] not in {"ended", "none"} or p["id"] in inside]
+    past = [p for p in people if p not in main]
+    return (f'<fieldset><legend>Who was there?</legend><div class="ticks">{"".join(map(box, main)) or "Nobody has joined yet."}</div></fieldset>'
+            + (f'<details><summary>Former members</summary><div class="ticks">{"".join(map(box, past))}</div></details>' if past else ""))
+
+
+def albums(found, inside, people, csrf, said):
+    names = {p["id"]: p["name"].split()[0] for p in people}
+    def who(a):
+        there = sorted(names[p] for p in inside.get(a["id"], ()) if p in names)
+        return f'<span class="soft sm">{esc(", ".join(there[:3]) + (f" and {len(there) - 3} more" if len(there) > 3 else "")) or "Nobody yet"}</span>'
+    grid = album_grid(found, club_cover, who, lambda a: f'href="/club/albums/{a["id"]}"', 24) or '<p class="soft" style="margin-top:12px">No albums yet. Add your first one here.</p>'
+    return page("Photo albums", (f'<div><h1>Photo albums</h1><p class="soft" style="margin-top:8px">Students see only the albums you put them in. Tap an album to change who is in it.</p></div>{notice(said)}'
+        f'<div class="two"><section class="panel"><h2>Your albums</h2>{grid}</section><form class="panel gap" method="post" action="/club/albums"><input type="hidden" name="csrf" value="{esc(csrf)}"><h2>Add an album</h2>{ALBUM_FIELDS}{tick_people(people)}<button class="main">Add album</button></form></div>'), nav=admin_nav(csrf), home="/club")
+
+
+def album(a, inside, people, csrf):
+    hidden, base = f'<input type="hidden" name="csrf" value="{esc(csrf)}">', "/club/albums/" + a["id"]
+    picture = f'<img class="wide" src="{club_cover(a)}" alt="">' if a["has_cover"] else ""
+    return page(a["title"], (f'<h1>{esc(a["title"])}</h1><form class="panel gap" method="post" action="{base}/save">{hidden}{picture}<p><a href="{esc(a["url"])}" rel="noopener noreferrer" target="_blank">Open in Google Photos</a></p>'
+        f'{field("title", "Name", a["title"], extra="required maxlength=80")}{tick_people(people, inside)}<div class="row"><button class="main">Save</button><a class="btn" href="/club/albums">Never mind</a></div></form>'
+        f'<section class="panel"><details><summary>Remove this album</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This takes it off everyone\'s account. It stays in your Google Photos.</p><button>Remove album</button></form></details></section>'), narrow=True, nav=admin_nav(csrf), home="/club")
+
+
 def new_link(kind, csrf, name="", email="", limits=("", "")):
     if kind == "join":
         title, text = "Invite someone to join", "They get a personal link to the join page. It works once, only for them, and lasts 14 days."
@@ -357,7 +390,7 @@ def show_link(link, url, csrf, emailed, nonce):
         script=f'<script nonce="{nonce}">document.getElementById("copy").onclick=async e=>{{const i=document.getElementById("link");i.select();try{{await navigator.clipboard.writeText(i.value);e.target.textContent="Copied"}}catch{{e.target.textContent="Press Ctrl+C to copy"}}}}</script>')
 
 
-def person(p, payments, csrf, said, now, ratings=False, notes=(), albums=()):
+def person(p, payments, csrf, said, now, ratings=False, notes=(), albums=(), every_album=()):
     base, status = f'/club/person/{p["id"]}', p["status"]
     drops = sum(x["kind"] == "drop_in" and x["status"] == "paid" and not x["refunded"] for x in payments)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
@@ -386,9 +419,11 @@ def person(p, payments, csrf, said, now, ratings=False, notes=(), albums=()):
     coached = (f'<section class="panel" id="coaching"><h2>Coaching notes</h2><form class="gap" style="margin-top:14px" method="post" action="{base}/coaching">{hidden}<label>New note<textarea name="note" maxlength="2000" required placeholder="What went well, and what to work on next"></textarea></label>'
                f'<div class="row"><button class="main" name="share" value="yes">Share with student</button><button name="share" value="no">Save for admins only</button></div></form>{coaching_list(notes, manage)}</section>')
     remove = lambda a: f'<details><summary class="sm soft">Remove</summary>{button(base + "/album-remove", "Remove album", csrf, id=a["id"])}</details>'
-    photos = (f'<section class="panel"><h2>Photo albums</h2>{album_grid(albums, base + "/album", remove)}<details><summary>Add a Google album</summary><form class="gap" method="post" action="{base}/album">{hidden}'
-              '<p class="soft">In Google Photos, open the album, choose Share, then Create link. Anyone who has that link can open the album.</p>'
-              + field("link", "Album link", kind="url", extra='required maxlength=500 placeholder="https://photos.app.goo.gl/..."') + field("title", "Name (leave empty to use the album's name)", extra="maxlength=80") + '<button>Add album</button></form></details></section>')
+    mine = {a["id"] for a in albums}
+    others = "".join(f'<option value="{a["id"]}">{esc(a["title"])}</option>' for a in every_album if a["id"] not in mine)
+    pick = f'<details><summary>Choose from your albums</summary><form class="gap" method="post" action="{base}/album">{hidden}<label>Album<select name="album">{others}</select></label><button>Add to their account</button></form></details>' if others else ""
+    photos = (f'<section class="panel"><h2>Photo albums</h2>{album_grid(albums, club_cover, remove)}{pick}<details><summary>Add a new Google album</summary><form class="gap" method="post" action="{base}/album">{hidden}'
+              + ALBUM_FIELDS + '<button>Add album</button></form></details></section>')
     contact = f'{esc(p["emergency_name"])} {esc(p["emergency_phone"])}'.strip() or "Not added"
     return page(p["name"], (
         f'<div class="head"><div class="row">{face}<div><h1>{esc(p["name"])}</h1><p style="margin-top:8px">{tag(status)}</p></div></div><div class="row">{acts}</div></div>{notice(said)}'
