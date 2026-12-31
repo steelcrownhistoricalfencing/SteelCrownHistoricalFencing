@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS people(id TEXT PRIMARY KEY, name TEXT NOT NULL, email
   period_end INTEGER, resumes INTEGER, retry INTEGER, card TEXT NOT NULL DEFAULT '', member_since INTEGER, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS payments(id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
   kind TEXT NOT NULL, amount INTEGER NOT NULL, refunded INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL, receipt TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS coaching(id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, shared INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS links(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
   first_payment INTEGER, sent INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
   customer TEXT, checkout TEXT, person TEXT);
@@ -153,6 +155,14 @@ class Store:
             db.execute("DELETE FROM tokens WHERE subject=?", (pid,))
             db.execute("DELETE FROM links WHERE person=? OR email=?", (pid, person["email"]))
             db.execute("DELETE FROM people WHERE id=?", (pid,))
+
+    # Coaching notes ------------------------------------------------------
+    def coaching(self, pid, *, shared_only=True):
+        """Newest first. Only an admin page may ask for the ones kept from the student."""
+        return self.rows(f"SELECT * FROM coaching WHERE person=? {'AND shared=1' if shared_only else ''} ORDER BY at DESC, rowid DESC", pid)
+
+    def add_coaching(self, pid, who, text, shared):
+        self.run("INSERT INTO coaching VALUES (?,?,?,?,?,?)", secrets.token_hex(8), pid, self.now(), who, text, int(shared))
 
     # Personal links ----------------------------------------------------
     def new_link(self, kind, name, email, first_payment=None):

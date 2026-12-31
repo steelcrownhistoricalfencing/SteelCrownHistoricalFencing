@@ -1,8 +1,8 @@
 """Longsword ratings from a member's own public HEMA Ratings page.
 
 Members choose to link their page. Only that page is read, about once a week.
-Off unless MEMBERSHIP_HEMA_RATINGS is on: get HEMA Ratings' OK before turning it
-on for the live site. They have no official feed, and their pages can change.
+Off unless MEMBERSHIP_HEMA_RATINGS is on. They have no official feed, and their
+pages can change.
 """
 from html.parser import HTMLParser
 import re

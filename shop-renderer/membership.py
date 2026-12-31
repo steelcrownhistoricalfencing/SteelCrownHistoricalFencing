@@ -36,7 +36,8 @@ WEBHOOK = "/api/membership/webhook"
 ROUTES = re.compile(r"/(join|drop-in|done|account|club)(/.*)?")
 PHONE = re.compile(r"[0-9+().\- x]{0,30}")
 PHOTO_BYTES = 8 * 1024 * 1024
-NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "their-ratings": "Their HEMA Ratings are linked. Check that the name matches.", "their-ratings-removed": "Their HEMA Ratings are removed.", "ratings": "Your HEMA Ratings are linked.", "ratings-removed": "Your HEMA Ratings are removed.",
+NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "coaching-shared": "Saved. They can see this note on their account.", "coaching-private": "Saved. Only admins can see this note.", "coaching-deleted": "The note is deleted.",
+           "their-ratings": "Their HEMA Ratings are linked. Check that the name matches.", "their-ratings-removed": "Their HEMA Ratings are removed.", "ratings": "Your HEMA Ratings are linked.", "ratings-removed": "Your HEMA Ratings are removed.",
            "email-sent": "Check your new email for a confirmation link.", "email": "Your email is changed.", "undo": "Welcome back! Your membership continues as before.",
            "canceled": "Your membership is canceled. You won't be charged again.", "paid": "Payment received. Thank you!", "welcome": "Welcome to Steel Crown! Your membership is set up.",
            "drop-in": "You're paid. See you in class!", "processing": "Your bank payment is processing, which can take a few days. Please don't pay again.",
@@ -465,7 +466,7 @@ class Request:
                 if self.query.get("notice") == "card":
                     billing.sync(pid)
                     person = store.person(pid)
-                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(self.query.get("notice"), ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now(), self.app.ratings_on()))
+                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(self.query.get("notice"), ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now(), self.app.ratings_on(), store.coaching(pid)))
             if page == "profile":
                 return self.send(pages.profile(person, csrf, NOTICES.get(self.query.get("notice"), ""), self.app.ratings_on()))
             if page == "cancel" and person["status"] in {"active", "past_due", "paused"}:
@@ -713,12 +714,26 @@ class Request:
                 return self.send(person["photo"], content="image/jpeg")
             if action:
                 raise CheckoutError(404, "That page doesn't exist.")
-            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now(), self.app.ratings_on()))
+            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now(), self.app.ratings_on(), store.coaching(pid, shared_only=False)))
         back = f"/club/person/{pid}?notice="
         if action == "notes":
             notes = self.fields.get("notes", "").replace("\r\n", "\n")[:2000]
             store.update(pid, notes=notes, waiver=int(self.fields.get("waiver") == "1"), spond=int(self.fields.get("spond") == "1"))
             return self.go(back + "saved")
+        if action == "coaching":
+            note, share = self.fields.get("note", "").replace("\r\n", "\n").strip(), self.fields.get("share")
+            if not 0 < len(note) <= 2000 or share not in {"yes", "no"}:
+                raise CheckoutError(400, "Write a note of up to 2,000 characters.")
+            store.add_coaching(pid, who, note, share == "yes")
+            store.log(who, f"added a {'shared' if share == 'yes' else 'private'} coaching note for {person['name']}")
+            return self.go(back + ("coaching-shared" if share == "yes" else "coaching-private"))
+        if action in {"coaching-share", "coaching-hide", "coaching-delete"}:
+            words, sql = {"coaching-share": ("shared", "UPDATE coaching SET shared=1"), "coaching-hide": ("hid", "UPDATE coaching SET shared=0"),
+                                   "coaching-delete": ("deleted", "DELETE FROM coaching")}[action]
+            if not store.run(sql + " WHERE id=? AND person=?", self.fields.get("id", ""), pid):
+                raise CheckoutError(404, "That note is already gone.")
+            store.log(who, f"{words} a coaching note for {person['name']}")
+            return self.go(back + {"shared": "coaching-shared", "hid": "coaching-private", "deleted": "coaching-deleted"}[words])
         if action == "ratings" and self.app.ratings_on():
             self.link_ratings(pid, "ratings:" + admin["id"], 60)
             store.log(who, f"linked HEMA Ratings for {person['name']}")

@@ -479,6 +479,21 @@ class MembershipTests(unittest.TestCase):
         self.app.ratings = lambda n: {"name": "Ex", "ratings": []}; b("/account/profile"); b.post("/account/ratings", link="hemaratings.com/fighters/details/12"); b(b.to); self.assertIn("No longsword rating yet", b.html)
         b("/account/profile"); self.assertEqual(b.post("/account/ratings-remove"), 303); b("/account"); self.assertNotIn("Longsword rating", b.html)
 
+    def test_coaching_notes(self):
+        b, p = self.buy(); other, q = self.buy(name="Other", email="other@example.com"); a = self.admin(); page = "/club/person/" + p["id"]
+        b("/account"); self.assertNotIn("Coaching notes", b.html)
+        for note, share in (("Great <b>footwork</b>\r\nNext: parries", "yes"), ("Watch the old knee injury", "no")): a(page); self.assertEqual(a.post(page + "/coaching", note=note, share=share), 303, a.html)
+        a(page); self.assertIn("Watch the old knee injury", a.html); self.assertIn("Admins only", a.html)
+        b("/account"); self.assertIn("Great &lt;b&gt;footwork&lt;/b&gt;\nNext: parries", b.html); self.assertNotIn("knee", b.html); other("/account"); self.assertNotIn("footwork", other.html)
+        for bad in ({"note": "  ", "share": "yes"}, {"note": "x" * 2001, "share": "yes"}, {"note": "No choice made"}): a(page); self.assertEqual(a.post(page + "/coaching", **bad), 400)
+        b("/account"); b.post(page + "/coaching", note="Fake", share="yes"); self.assertEqual(b.to, "/club/sign-in")
+        private = next(n["id"] for n in self.store.coaching(p["id"], shared_only=False) if not n["shared"]); a(page)
+        self.assertEqual(a.post(f"/club/person/{q['id']}/coaching-share", id=private), 404); b("/account"); self.assertNotIn("knee", b.html)
+        a(page); a.post(page + "/coaching-share", id=private); b("/account"); self.assertIn("knee", b.html)
+        a(page); a.post(page + "/coaching-hide", id=private); b("/account"); self.assertNotIn("knee", b.html)
+        a(page); self.assertEqual(a.post(page + "/coaching-delete", id=private), 303); self.assertEqual(len(self.store.coaching(p["id"], shared_only=False)), 1)
+        a(page); self.confirm(a, page + "/delete"); self.assertEqual(self.store.rows("SELECT * FROM coaching"), [])
+
     # Stripe messages and schedule
     def test_webhooks(self):
         b = Browser(self.app); b(self.invite(), {"name": "Example Fencer"}); sid = b.to.rsplit("/", 1)[1]; self.fake.complete(sid)
