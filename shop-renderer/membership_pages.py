@@ -1,9 +1,11 @@
 """Look and wording of the membership pages. Every value from a person is escaped here."""
 from datetime import datetime
+import json
 import re
 from zoneinfo import ZoneInfo
 
 from owner_review import esc
+from membership_ratings import fighter_url
 from storefront import CONTACT, SITE
 
 CLUB_TIME = ZoneInfo("America/New_York")
@@ -27,6 +29,7 @@ table{width:100%;border-collapse:collapse}th{text-align:left;font-size:14px;colo
 .filters a[aria-current]{background:var(--ink);color:#111}input,textarea{font:inherit;color:inherit;background:#0c0c0e;border:1px solid #5a5a65;border-radius:8px;min-height:46px;padding:10px 12px;width:100%}input[type=checkbox]{width:22px;min-height:22px;flex:none}textarea{min-height:110px}label{display:grid;gap:6px;font-weight:600;font-size:15px}label.check{display:flex;gap:10px;align-items:center;font-weight:500}
 .pass{aspect-ratio:1.6;background:linear-gradient(135deg,#2b2b31,#08080a 62%);border:1px solid #5b5b64;border-radius:18px;padding:clamp(16px,3vw,28px);display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}.pass .logo{position:absolute;right:4%;top:6%;width:46%;mix-blend-mode:screen;opacity:.62}.pass>div{display:flex;gap:14px;align-items:center;z-index:1}.pass strong{font-size:clamp(24px,4vw,36px);display:block;overflow-wrap:anywhere}.face{width:72px;height:72px;border-radius:50%;object-fit:cover;border:2px solid #c3c4c8;flex:none}
 .line{display:flex;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap}.line>*{overflow-wrap:anywhere}.hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(180px,.8fr);gap:24px;align-items:center}.hero img{mix-blend-mode:screen;width:min(100%,320px);justify-self:center}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}details form{margin-top:10px}
+.rates{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:18px;margin:16px 0}.rates>div{display:flex;flex-direction:column;border-left:3px solid #a0394a;padding-left:14px}.rates .sm:first-child{flex:1}
 @media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}@media(max-width:640px){thead{display:none}tr{display:grid;grid-template-columns:1fr auto;padding:8px 0;border-top:1px solid var(--line)}td{border:0;padding:3px 0}td:nth-child(even){text-align:right}td:last-child{grid-column:1/-1;text-align:left}td:empty{display:none}.hero{grid-template-columns:1fr}.hero img{width:180px;grid-row:1;justify-self:start}}
 """
 
@@ -169,7 +172,22 @@ def payment_lines(payments, *, manage=None):
     return "".join(rows) or '<p class="soft" style="margin-top:12px">Nothing yet.</p>'
 
 
-def account(p, payments, csrf, said, waiting, now):
+RATINGS_LINK = "required maxlength=200 inputmode=url placeholder=hemaratings.com/fighters/details/..."
+
+
+def ratings_card(p, manage=""):
+    """Their longsword ratings, with credit and a link to the source."""
+    saved = json.loads(p["hema"])
+    def one(r):
+        place = f'Rank {int(r["rank"]):,}' + (f', top {r["top"]}%' if r["top"] else "") if r["rank"] else "Not ranked right now"
+        return (f'<div><span class="soft sm">{esc(r["label"])}</span><span class="fig">{float(r["rating"]):,.0f}</span><span>{esc(place)}</span>'
+                f'<span class="soft sm">{f"Best {float(r['best']):,.0f}. " if r["best"] else ""}Last competed {esc(r["last"])}</span></div>')
+    body = "".join(map(one, saved["ratings"])) or '<p class="soft">No longsword rating yet. It shows up here after your first rated tournament.</p>'
+    return (f'<section class="panel hema"><div class="head"><h2>Longsword rating</h2><span class="soft sm">{esc(saved["name"])}</span></div><div class="rates">{body}</div>'
+            f'<p class="soft sm">From <a href="{fighter_url(p["hema_id"])}" rel="noopener noreferrer" target="_blank">HEMA Ratings</a>, checked {day(saved["at"])}</p>{f"<div style=margin-top:14px>{manage}</div>" if manage else ""}</section>')
+
+
+def account(p, payments, csrf, said, waiting, now, ratings=False):
     drops = [x for x in payments if x["kind"] == "drop_in" and x["status"] == "paid" and not x["refunded"]]
     status, nav = p["status"], '<a href="/account/profile">Profile</a>' + button("/account/sign-out", "Sign out", csrf)
     member = status in {"active", "past_due", "paused", "ending"}
@@ -193,9 +211,10 @@ def account(p, payments, csrf, said, waiting, now):
         box += f'<p class="soft">Training often? Membership is $60 a month for every class. <a href="mailto:{CONTACT}?subject=Membership">Ask about membership</a></p>'
     todo = "" if p["emergency_name"] and p["emergency_phone"] else '<section class="panel alert"><div><h3>Add an emergency contact</h3><p class="soft">Who should we call if you get hurt? It takes a few seconds.</p></div><a class="btn" href="/account/profile">Add it</a></section>'
     waiver = "" if p["waiver"] else f'<section class="panel gap"><h2>Waiver</h2><p class="soft">Haven\'t signed yet? Everyone needs one before training. We\'ll mark it once we have it.</p><p><a class="btn" href="{SITE}/Waiver/">Open the waiver</a></p></section>'
+    rated = "" if not ratings else ratings_card(p) if p["hema_id"] else '<p class="soft sm">Do you compete? <a href="/account/profile#ratings">Show your HEMA Ratings here</a></p>'
     return page("Your account", (
         f'<div><h1>Welcome, {esc(p["name"].split()[0])}</h1><p class="soft" style="margin-top:8px">{hello}</p></div>{notice(said)}{alert}{todo}'
-        f'<div class="two"><div class="col"><div class="pass"><img class="logo" src="{LOGO}" alt="">{tag(status, "Active member" if status == "active" else None)}<div>{face}<span><strong>{esc(p["name"])}</strong><span class="soft">{since}</span></span></div></div>{waiver}</div>'
+        f'<div class="two"><div class="col"><div class="pass"><img class="logo" src="{LOGO}" alt="">{tag(status, "Active member" if status == "active" else None)}<div>{face}<span><strong>{esc(p["name"])}</strong><span class="soft">{since}</span></span></div></div>{rated}{waiver}</div>'
         f'<div class="col"><section class="panel gap">{box}</section><section class="panel"><div class="head"><h2>Payments</h2>{f"<span class=soft>{count(len(drops))}, {usd(sum(x["amount"] for x in drops))}</span>" if drops else ""}</div><div style="margin-top:12px">{payment_lines(payments)}</div></section></div></div>'
         '<p class="soft sm">Tip: open this page on your phone and choose "Add to Home Screen" to keep it one tap away.</p>'), nav=nav, home="/account")
 
@@ -207,16 +226,20 @@ def cancel(p, csrf):
                 f'<div class="row"><a class="btn main" href="/account">Keep my membership</a>{button("/account/cancel", "Cancel membership", csrf)}</div></section>'), narrow=True, home="/account")
 
 
-def profile(p, csrf, said):
+def profile(p, csrf, said, ratings=False):
     token = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     photo = '<img class="face" src="/account/photo" alt="Your photo">' if p["photo"] else ""
+    linked = f'<p>Linked to <a href="{fighter_url(p["hema_id"])}" rel="noopener noreferrer" target="_blank">{esc(json.loads(p["hema"])["name"])}</a>. We check it about once a week.</p>{button("/account/ratings-remove", "Remove my ratings", csrf)}' if p["hema_id"] else (
+        f'<p class="soft">Optional. Find yourself on <a href="https://hemaratings.com/fighters/" rel="noopener noreferrer" target="_blank">hemaratings.com</a>, open your page and copy its address here. Your longsword ratings will show on your account.</p>'
+        f'<form class="gap" method="post" action="/account/ratings">{token}{field("link", "Your HEMA Ratings page", extra=RATINGS_LINK)}<button>Link my ratings</button></form>')
+    rated = f'<section class="panel gap" id="ratings"><h2>HEMA Ratings</h2>{linked}</section>' if ratings else ""
     return page("Your profile", (
         f'<div><h1>Your profile</h1><p class="soft" style="margin-top:8px">Only you and the club\'s admins can see this.</p></div>{notice(said)}'
         f'<form class="panel gap" method="post" action="/account/profile">{token}{field("name", "Preferred name", p["name"], extra="required maxlength=100 autocomplete=name")}'
         f'{field("phone", "Phone", p["phone"], "tel", "maxlength=30 autocomplete=tel")}{field("emergency_name", "Emergency contact", p["emergency_name"], extra="maxlength=100")}{field("emergency_phone", "Their phone", p["emergency_phone"], "tel", "maxlength=30")}'
         f'<label class="check"><input type="checkbox" name="reminders" value="1" {"checked" if p["reminders"] else ""}>Email me three days before each payment</label><button class="main">Save</button></form>'
         f'<section class="panel gap"><h2>Photo</h2><p class="soft">Optional. It shows on your membership card.</p>{photo}<form class="gap" method="post" action="/account/photo" enctype="multipart/form-data">{token}<label>Choose a photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label><button>Save photo</button></form>'
-        f'{button("/account/photo-remove", "Remove photo", csrf) if p["photo"] else ""}</section>'
+        f'{button("/account/photo-remove", "Remove photo", csrf) if p["photo"] else ""}</section>{rated}'
         f'<form class="panel gap" method="post" action="/account/email">{token}<h2>Email</h2><p>You sign in with <strong>{esc(p["email"])}</strong>.</p>{field("email", "New email", kind="email", extra="required maxlength=254")}<button>Send a confirmation link</button></form>'), narrow=True, home="/account", nav='<a href="/account">Your account</a>')
 
 
@@ -312,7 +335,7 @@ def show_link(link, url, csrf, emailed, nonce):
         script=f'<script nonce="{nonce}">document.getElementById("copy").onclick=async e=>{{const i=document.getElementById("link");i.select();try{{await navigator.clipboard.writeText(i.value);e.target.textContent="Copied"}}catch{{e.target.textContent="Press Ctrl+C to copy"}}}}</script>')
 
 
-def person(p, payments, csrf, said, now):
+def person(p, payments, csrf, said, now, ratings=False):
     base, status = f'/club/person/{p["id"]}', p["status"]
     drops = sum(x["kind"] == "drop_in" and x["status"] == "paid" and not x["refunded"] for x in payments)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
@@ -332,13 +355,16 @@ def person(p, payments, csrf, said, now):
             return ""
         return f'<details><summary class="sm soft">Refund {usd(x["amount"])}</summary><form class="gap" method="post" action="{base}/refund">{hidden}<input type="hidden" name="payment" value="{esc(x["id"])}"><p class="soft sm">This sends the money back. It doesn\'t cancel the membership.</p><button>Refund {usd(x["amount"])}</button></form></details>'
     face = f'<img class="face" src="{base}/photo" alt="">' if p["photo"] else ""
+    rated = "" if not ratings else ratings_card(p, button(base + "/ratings-remove", "Remove ratings", csrf)) if p["hema_id"] else (
+        f'<section class="panel"><details><summary>Link their HEMA Ratings</summary><form class="gap" method="post" action="{base}/ratings">{hidden}<p class="soft">Find them on <a href="https://hemaratings.com/fighters/" rel="noopener noreferrer" target="_blank">hemaratings.com</a>, open their page and copy its address here. They\'ll see their longsword ratings on their account, and can remove them.</p>'
+        f'{field("link", "Their HEMA Ratings page", extra=RATINGS_LINK)}<button>Link ratings</button></form></details></section>')
     contact = f'{esc(p["emergency_name"])} {esc(p["emergency_phone"])}'.strip() or "Not added"
     return page(p["name"], (
         f'<div class="head"><div class="row">{face}<div><h1>{esc(p["name"])}</h1><p style="margin-top:8px">{tag(status)}</p></div></div><div class="row">{acts}</div></div>{notice(said)}'
         f'<div class="two"><div class="col"><section class="panel"><h2>Details</h2><div style="margin-top:12px">{line("Next payment", next_payment({**p, "drops": drops}) or "None")}{line("Pays with", esc(p["card"]) or "Not saved")}{line("Drop-ins paid", drops)}{line("Email", esc(p["email"]))}{line("Phone", esc(p["phone"]) or "Not added")}{line("Emergency contact", contact)}</div>{pause}{stop}</section>'
         f'<form class="panel gap" method="post" action="{base}/notes">{hidden}<h2>To do and notes</h2><label class="check"><input type="checkbox" name="waiver" value="1" {"checked" if p["waiver"] else ""}>Waiver done</label><label class="check"><input type="checkbox" name="spond" value="1" {"checked" if p["spond"] else ""}>Added to Spond</label><label>Private notes<textarea name="notes" maxlength="2000">{esc(p["notes"])}</textarea></label><p class="soft sm">Members can\'t see notes.</p><button class="main">Save</button></form></div>'
         f'<div class="col"><section class="panel"><h2>Payments</h2><div style="margin-top:12px">{payment_lines(payments, manage=refund)}</div></section>'
-        f'<section class="panel"><details><summary>Delete this person\'s details</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This ends any membership right away and erases their profile here. Stripe keeps its payment records.</p><button>Delete permanently</button></form></details></section></div></div>'), nav=admin_nav(csrf), home="/club")
+        f'{rated}<section class="panel"><details><summary>Delete this person\'s details</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This ends any membership right away and erases their profile here. Stripe keeps its payment records.</p><button>Delete permanently</button></form></details></section></div></div>'), nav=admin_nav(csrf), home="/club")
 
 
 def settings(me, admins, audit, paused, csrf, said, link="", backup=""):

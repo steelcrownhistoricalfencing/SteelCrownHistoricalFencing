@@ -41,7 +41,7 @@ LINK_SECONDS = 14 * 86400
 TOKEN_SECONDS = {"signin": 900, "email": 3600, "admin": 86400, "code": 600}
 SESSION_SECONDS = {"member": 30 * 86400, "admin": 12 * 3600}
 PERSON_FIELDS = {"name", "email", "phone", "emergency_name", "emergency_phone", "photo", "waiver", "spond", "notes", "reminders",
-                 "customer", "subscription", "status", "period_end", "resumes", "retry", "card", "member_since"}
+                 "customer", "subscription", "status", "period_end", "resumes", "retry", "card", "member_since", "hema_id", "hema"}
 
 
 def digest(value):
@@ -69,6 +69,10 @@ class Store:
             db.executescript(SCHEMA)
             for old in {row["name"] for row in db.execute("PRAGMA table_info(admins)")} & {"totp", "last_step"}:
                 db.execute(f"ALTER TABLE admins DROP COLUMN {old}")  # Phone-app codes, replaced by emailed ones.
+            have = {row["name"] for row in db.execute("PRAGMA table_info(people)")}
+            for new in ("hema_id INTEGER", "hema TEXT NOT NULL DEFAULT ''"):  # A linked HEMA Ratings page and its last reading.
+                if new.split()[0] not in have:
+                    db.execute(f"ALTER TABLE people ADD COLUMN {new}")
         with contextlib.suppress(OSError):
             os.chmod(self.path, 0o600)
         self.secret = self.setting("secret") or self.setting("secret", secrets.token_hex(32))

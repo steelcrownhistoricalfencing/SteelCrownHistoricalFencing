@@ -21,6 +21,7 @@ from membership import WEBHOOK, Membership
 from membership_admin import main as admin_command
 from membership_billing import live_problems
 from membership_fake import FakeStripe
+import membership_ratings as hema
 from membership_store import Store, open_backup
 
 BASE, WHSEC = "https://shop.example", "whsec_fake"
@@ -448,6 +449,35 @@ class MembershipTests(unittest.TestCase):
     def test_test_email(self):
         b = self.admin(); b("/club/settings"); self.sent.clear(); self.assertEqual(b.post("/club/test-email"), 303); self.assertEqual(self.sent[0][0], "admin@example.com")
         self.app.send = lambda *a: (_ for _ in ()).throw(OSError()); b("/club/settings"); self.assertEqual(b.post("/club/test-email"), 503)
+
+    # HEMA Ratings
+    FIGHTER = """<title>Ratings</title><h2>Ex &amp; <i>Fencer</i></h2><table><tbody><tr><td colspan="6"><strong>Longsword</strong></td></tr>
+      <tr><td><a href="/periods/details/?ratingsetid=1">Mixed</a></td><td>December 2026</td><td> 7710
+ (top 89.5%) </td><td>801.4</td><td>7000 (May 2026)</td><td>1,1</td></tr>
+      <tr><td><a href="/periods/details/?ratingsetid=2">Women</a></td><td>December 2026</td><td>308</td><td>1169.8</td><td>308</td><td>1169.8</td></tr>
+      <tr><td><a href="/periods/details/?ratingsetid=22">URG</a></td><td>May 2024</td><td></td><td>1180.7</td><td>579 (May 2024)</td><td>1240.2 (May 2024)</td></tr>
+      <tr><td><a href="/periods/details/?ratingsetid=3">Sabre</a></td><td>May 2024</td><td>5</td><td>1999.9</td><td>5</td><td>1999.9</td></tr></tbody></table>"""
+
+    def test_hema_ratings_card(self):
+        found = hema.parse(self.FIGHTER); self.assertEqual(found["name"], "Ex & Fencer")
+        self.assertEqual([(r["rating"], r["rank"], r["top"], r["best"]) for r in found["ratings"]], [("801.4", "7710", "89.5", "1"), ("1180.7", "", "", "1240.2")])
+        with self.assertRaises(ValueError): hema.parse("<p>Down for maintenance</p>")
+        b, p = self.buy(); b("/account"); self.assertNotIn("HEMA Ratings", b.html); b("/account/profile"); self.assertEqual(b.post("/account/ratings", link="hemaratings.com/fighters/details/12/"), 404)
+        self.env["MEMBERSHIP_HEMA_RATINGS"] = "on"; asked = []; self.app.ratings = lambda n: (asked.append(n), {**found, "name": "<b>Ex"})[1]
+        for bad in ("https://evil.example/fighters/details/12/", "https://hemaratings.com.evil.example/fighters/details/12", "https://hemaratings.com/clubs/details/12/", "http://hemaratings.com@evil.example/fighters/details/1"):
+            b("/account/profile"); self.assertEqual(b.post("/account/ratings", link=bad), 400, bad)
+        self.assertEqual(asked, []); b("/account/profile"); self.assertEqual(b.post("/account/ratings", link="https://hemaratings.com/fighters/details/12/"), 303)
+        b(b.to); self.assertEqual(asked, [12])
+        for text in ("801", "Rank 7,710, top 89.5%", "1,181", "Not ranked right now", "Best 1,240", "&lt;b&gt;Ex", 'href="https://hemaratings.com/fighters/details/12/"'): self.assertIn(text, b.html)
+        a = self.admin(); page = "/club/person/" + p["id"]; a(page); self.assertIn("&lt;b&gt;Ex", a.html)
+        self.assertEqual(a.post(page + "/ratings-remove"), 303); self.assertIsNone(self.store.person(p["id"])["hema_id"]); a(page); self.assertEqual(a.post(page + "/ratings", link="https://evil.example/12"), 400)
+        a(page); self.assertEqual(a.post(page + "/ratings", link="hemaratings.com/fighters/details/12"), 303); self.assertEqual(self.store.person(p["id"])["hema_id"], 12); asked.pop()
+        b("/account"); b.post(page + "/ratings", link="hemaratings.com/fighters/details/13"); self.assertEqual((b.to, asked), ("/club/sign-in", [12]))
+        self.app.tick(); self.now += 6 * 86400; self.app.tick(); self.assertEqual(asked, [12]); self.now += 86400; self.app.tick(); self.app.tick(); self.assertEqual(asked, [12, 12])
+        self.app.ratings = lambda n: (_ for _ in ()).throw(OSError()); self.now += 7 * 86400; self.app.tick(); self.assertEqual(self.store.person(p["id"])["hema_id"], 12)
+        self.app.ratings = lambda n: (_ for _ in ()).throw(hema.Gone()); self.now += 86400; self.app.tick(); self.assertEqual((self.store.person(p["id"])["hema_id"], self.store.person(p["id"])["hema"]), (None, ""))
+        self.app.ratings = lambda n: {"name": "Ex", "ratings": []}; b("/account/profile"); b.post("/account/ratings", link="hemaratings.com/fighters/details/12"); b(b.to); self.assertIn("No longsword rating yet", b.html)
+        b("/account/profile"); self.assertEqual(b.post("/account/ratings-remove"), 303); b("/account"); self.assertNotIn("Longsword rating", b.html)
 
     # Stripe messages and schedule
     def test_webhooks(self):

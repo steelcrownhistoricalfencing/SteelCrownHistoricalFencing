@@ -79,7 +79,7 @@ def build(directory, port, *, stripe_key="", samples=True):
     base, inbox = f"http://localhost:{port}", []
     directory.mkdir(parents=True, exist_ok=True)
     fake = None if stripe_key else FakeStripe(base=base + "/practice", path=directory / "practice.json")
-    env = {"MEMBERSHIP_STRIPE_TEST_KEY": stripe_key, "MEMBERSHIP_DATA_DIR": str(directory), "MEMBERSHIP_BASE_URL": base, "SHOP_MAIL_USER": "practice@example.com", "SHOP_MAIL_PASSWORD": "practice"}
+    env = {"MEMBERSHIP_STRIPE_TEST_KEY": stripe_key, "MEMBERSHIP_DATA_DIR": str(directory), "MEMBERSHIP_BASE_URL": base, "SHOP_MAIL_USER": "practice@example.com", "SHOP_MAIL_PASSWORD": "practice", "MEMBERSHIP_HEMA_RATINGS": "on"}
     app = Membership(env, client=fake, send=lambda user, password, m: inbox.insert(0, (time.time(), m["To"], m["Subject"], m.get_body(("html",)).get_content())))
     new = not (directory / "members.sqlite3").exists()
     app.billing.set_up()

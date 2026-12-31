@@ -26,6 +26,7 @@ import stripe as stripe_sdk
 from checkout import CheckoutError
 from membership_billing import CURRENT, Billing, is_live, stripe_key, webhook_secret
 import membership_pages as pages
+import membership_ratings as hema
 from membership_store import Store, check_password, digest, hash_password
 from order_mail import EMAIL, gmail
 from storefront import CONTACT, ORIGIN, SITE
@@ -35,7 +36,7 @@ WEBHOOK = "/api/membership/webhook"
 ROUTES = re.compile(r"/(join|drop-in|done|account|club)(/.*)?")
 PHONE = re.compile(r"[0-9+().\- x]{0,30}")
 PHOTO_BYTES = 8 * 1024 * 1024
-NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.",
+NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "their-ratings": "Their HEMA Ratings are linked. Check that the name matches.", "their-ratings-removed": "Their HEMA Ratings are removed.", "ratings": "Your HEMA Ratings are linked.", "ratings-removed": "Your HEMA Ratings are removed.",
            "email-sent": "Check your new email for a confirmation link.", "email": "Your email is changed.", "undo": "Welcome back! Your membership continues as before.",
            "canceled": "Your membership is canceled. You won't be charged again.", "paid": "Payment received. Thank you!", "welcome": "Welcome to Steel Crown! Your membership is set up.",
            "drop-in": "You're paid. See you in class!", "processing": "Your bank payment is processing, which can take a few days. Please don't pay again.",
@@ -48,9 +49,9 @@ DUMMY = hash_password("not a real password")
 
 
 class Membership:
-    def __init__(self, env=None, *, client=None, send=gmail, clock=time.time, background=True, extra_form_hosts=""):
+    def __init__(self, env=None, *, client=None, send=gmail, clock=time.time, background=True, extra_form_hosts="", ratings=hema.fetch):
         self.env, self.send, self.clock = os.environ if env is None else env, send, clock
-        self.background, self.form_hosts = background, extra_form_hosts
+        self.background, self.form_hosts, self.ratings = background, extra_form_hosts, ratings
         self._client, self._ready, self._lock, self._ticker = client, None, threading.Lock(), None
 
     def enabled(self):
@@ -156,6 +157,28 @@ class Membership:
         self.mail_once("joined-club:" + link["id"], CONTACT, ("New member: " if joined else "Drop-in paid: ") + person["name"],
                        f"{person['name']} {'joined' if joined else 'paid for a drop-in'}. Check their waiver and Spond.\n\n{self.base}/club/person/{person['id']}")
 
+    # HEMA Ratings -------------------------------------------------------------
+    def ratings_on(self):
+        return self.env.get("MEMBERSHIP_HEMA_RATINGS") == "on"
+
+    def read_rating(self, pid, fighter):
+        """Saves someone's current longsword ratings. Unlinks them if HEMA Ratings no longer shows them."""
+        try:
+            found = self.ratings(fighter)
+        except hema.Gone:
+            self.store.update(pid, hema_id=None, hema="")
+            raise
+        self.store.update(pid, hema_id=fighter, hema=json.dumps({**found, "at": self.store.now()}))
+
+    def refresh_ratings(self):
+        """Weekly for each linked person, at most one try a day and never faster than HEMA Ratings asks."""
+        now = self.store.now()
+        for p in self.store.rows("SELECT id, hema_id, hema FROM people WHERE hema_id IS NOT NULL"):
+            if now - json.loads(p["hema"])["at"] >= 7 * 86400 and self.store.once(f"rating:{p['id']}:{now // 86400}"):
+                self._safely(self.read_rating, p["id"], p["hema_id"])
+                if self.background:
+                    time.sleep(3)
+
     # Scheduled work -----------------------------------------------------------
     def start(self):
         """Hourly check with Stripe, payment reminders and a daily backup."""
@@ -180,7 +203,9 @@ class Membership:
             self._safely(self.mail_once, f"remind:{p['id']}:{p['period_end']}", p["email"], "Your Steel Crown payment is coming up", f"Hi {p['name'].split()[0]},\n\nYour $60 membership renews on {pages.day(p['period_end'])}. You don't need to do anything.\n\nTo change your card, turn off these reminders or cancel:\n{self.base}/account")
         if self.store.once("backup:" + time.strftime("%Y%m%d", time.gmtime(now))):
             self.store.backup()
-        self.send_backup()
+        self._safely(self.send_backup)
+        if self.ratings_on():
+            self._safely(self.refresh_ratings)
 
     def send_backup(self):
         """A weekly encrypted copy to the club's inbox, so losing the server doesn't lose the records."""
@@ -440,9 +465,9 @@ class Request:
                 if self.query.get("notice") == "card":
                     billing.sync(pid)
                     person = store.person(pid)
-                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(self.query.get("notice"), ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now()))
+                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(self.query.get("notice"), ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now(), self.app.ratings_on()))
             if page == "profile":
-                return self.send(pages.profile(person, csrf, NOTICES.get(self.query.get("notice"), "")))
+                return self.send(pages.profile(person, csrf, NOTICES.get(self.query.get("notice"), ""), self.app.ratings_on()))
             if page == "cancel" and person["status"] in {"active", "past_due", "paused"}:
                 return self.send(pages.cancel(person, csrf))
             if page == "photo" and person["photo"]:
@@ -478,6 +503,12 @@ class Request:
         if page == "photo-remove":
             store.update(pid, photo=None)
             return self.go("/account/profile?notice=photo-removed")
+        if page == "ratings" and self.app.ratings_on():
+            self.link_ratings(pid, "ratings:" + pid, 5)
+            return self.go("/account?notice=ratings")
+        if page == "ratings-remove":
+            store.update(pid, hema_id=None, hema="")
+            return self.go("/account/profile?notice=ratings-removed")
         if page == "email":
             email = self.email()
             if not self.app.mail_on():
@@ -489,6 +520,21 @@ class Request:
                 self.app._later(self.app.mail, email, "Confirm your new email", f"Use this link to confirm your new Steel Crown sign-in email. It works for one hour.\n\n{link}")
             return self.go("/account/profile?notice=email-sent")
         raise CheckoutError(404, "That page doesn't exist.")
+
+    def link_ratings(self, pid, who, limit):
+        """Members link their own page, and admins can do it for them."""
+        found = hema.LINK.fullmatch(self.fields.get("link", ""))
+        if not found:
+            raise CheckoutError(400, "That doesn't look like a HEMA Ratings profile. Open the fencer's page on hemaratings.com and copy its address.")
+        if not self.store.allow(who, limit, 3600):
+            raise CheckoutError(429, "Please wait an hour before trying again.")
+        try:
+            self.app.read_rating(pid, int(found[1]))
+        except hema.Gone:
+            raise CheckoutError(404, "HEMA Ratings doesn't have that profile. Check the link and try again.") from None
+        except (OSError, ValueError) as error:
+            LOG.warning("HEMA Ratings couldn't be read (%s).", type(error).__name__)
+            raise CheckoutError(503, "We couldn't read HEMA Ratings just now. Please try again later.") from None
 
     def sign_in(self, token):
         store = self.store
@@ -667,12 +713,20 @@ class Request:
                 return self.send(person["photo"], content="image/jpeg")
             if action:
                 raise CheckoutError(404, "That page doesn't exist.")
-            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now()))
+            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now(), self.app.ratings_on()))
         back = f"/club/person/{pid}?notice="
         if action == "notes":
             notes = self.fields.get("notes", "").replace("\r\n", "\n")[:2000]
             store.update(pid, notes=notes, waiver=int(self.fields.get("waiver") == "1"), spond=int(self.fields.get("spond") == "1"))
             return self.go(back + "saved")
+        if action == "ratings" and self.app.ratings_on():
+            self.link_ratings(pid, "ratings:" + admin["id"], 60)
+            store.log(who, f"linked HEMA Ratings for {person['name']}")
+            return self.go(back + "their-ratings")
+        if action == "ratings-remove":
+            store.update(pid, hema_id=None, hema="")
+            store.log(who, f"removed HEMA Ratings for {person['name']}")
+            return self.go(back + "their-ratings-removed")
         if action == "pause":
             until = self.date("until", 365)
             billing.pause(person, until)
