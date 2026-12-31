@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS payments(id TEXT PRIMARY KEY, person TEXT NOT NULL RE
   kind TEXT NOT NULL, amount INTEGER NOT NULL, refunded INTEGER NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS coaching(id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
   at INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, shared INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS albums(id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  at INTEGER NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, cover BLOB, UNIQUE(person, url));
 CREATE TABLE IF NOT EXISTS links(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
   first_payment INTEGER, sent INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
   customer TEXT, checkout TEXT, person TEXT);
@@ -163,6 +165,14 @@ class Store:
 
     def add_coaching(self, pid, who, text, shared):
         self.run("INSERT INTO coaching VALUES (?,?,?,?,?,?)", secrets.token_hex(8), pid, self.now(), who, text, int(shared))
+
+    # Photo albums --------------------------------------------------------
+    def albums(self, pid):
+        return self.rows("SELECT id, at, title, url, cover IS NOT NULL AS has_cover FROM albums WHERE person=? ORDER BY at DESC, rowid DESC", pid)
+
+    def album_cover(self, pid, album):
+        found = self.row("SELECT cover FROM albums WHERE id=? AND person=?", album, pid)
+        return found and found["cover"]
 
     # Personal links ----------------------------------------------------
     def new_link(self, kind, name, email, first_payment=None):

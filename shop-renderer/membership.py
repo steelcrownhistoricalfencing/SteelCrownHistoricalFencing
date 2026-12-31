@@ -25,6 +25,7 @@ import stripe as stripe_sdk
 
 from checkout import CheckoutError
 from membership_billing import CURRENT, Billing, is_live, stripe_key, webhook_secret
+import membership_albums as google
 import membership_pages as pages
 import membership_ratings as hema
 from membership_store import Store, check_password, digest, hash_password
@@ -36,7 +37,8 @@ WEBHOOK = "/api/membership/webhook"
 ROUTES = re.compile(r"/(join|drop-in|done|account|club)(/.*)?")
 PHONE = re.compile(r"[0-9+().\- x]{0,30}")
 PHOTO_BYTES = 8 * 1024 * 1024
-NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "coaching-shared": "Saved. They can see this note on their account.", "coaching-private": "Saved. Only admins can see this note.", "coaching-deleted": "The note is deleted.",
+NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "album": "The album is on their account.", "album-plain": "The album is on their account, but Google didn't give us a preview picture.", "album-removed": "The album is off their account. It's still in your Google Photos.",
+           "coaching-shared": "Saved. They can see this note on their account.", "coaching-private": "Saved. Only admins can see this note.", "coaching-deleted": "The note is deleted.",
            "their-ratings": "Their HEMA Ratings are linked. Check that the name matches.", "their-ratings-removed": "Their HEMA Ratings are removed.", "ratings": "Your HEMA Ratings are linked.", "ratings-removed": "Your HEMA Ratings are removed.",
            "email-sent": "Check your new email for a confirmation link.", "email": "Your email is changed.", "undo": "Welcome back! Your membership continues as before.",
            "canceled": "Your membership is canceled. You won't be charged again.", "paid": "Payment received. Thank you!", "welcome": "Welcome to Steel Crown! Your membership is set up.",
@@ -50,9 +52,9 @@ DUMMY = hash_password("not a real password")
 
 
 class Membership:
-    def __init__(self, env=None, *, client=None, send=gmail, clock=time.time, background=True, extra_form_hosts="", ratings=hema.fetch):
+    def __init__(self, env=None, *, client=None, send=gmail, clock=time.time, background=True, extra_form_hosts="", ratings=hema.fetch, albums=google.fetch):
         self.env, self.send, self.clock = os.environ if env is None else env, send, clock
-        self.background, self.form_hosts, self.ratings = background, extra_form_hosts, ratings
+        self.background, self.form_hosts, self.ratings, self.albums = background, extra_form_hosts, ratings, albums
         self._client, self._ready, self._lock, self._ticker = client, None, threading.Lock(), None
 
     def enabled(self):
@@ -466,11 +468,13 @@ class Request:
                 if self.query.get("notice") == "card":
                     billing.sync(pid)
                     person = store.person(pid)
-                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(self.query.get("notice"), ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now(), self.app.ratings_on(), store.coaching(pid)))
+                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(self.query.get("notice"), ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now(), self.app.ratings_on(), store.coaching(pid), store.albums(pid)))
             if page == "profile":
                 return self.send(pages.profile(person, csrf, NOTICES.get(self.query.get("notice"), ""), self.app.ratings_on()))
             if page == "cancel" and person["status"] in {"active", "past_due", "paused"}:
                 return self.send(pages.cancel(person, csrf))
+            if page == "album":
+                return self.cover(pid)
             if page == "photo" and person["photo"]:
                 return self.send(person["photo"], content="image/jpeg")
             return self.go("/account")
@@ -521,6 +525,31 @@ class Request:
                 self.app._later(self.app.mail, email, "Confirm your new email", f"Use this link to confirm your new Steel Crown sign-in email. It works for one hour.\n\n{link}")
             return self.go("/account/profile?notice=email-sent")
         raise CheckoutError(404, "That page doesn't exist.")
+
+    def cover(self, pid):
+        """An album's saved cover, only for the person it belongs to."""
+        picture = self.store.album_cover(pid, self.query.get("id", ""))
+        if not picture:
+            raise CheckoutError(404, "That picture doesn't exist.")
+        return self.send(picture, content="image/jpeg")
+
+    def add_album(self, pid, admin):
+        url, title = self.fields.get("link", ""), self.text("title", "album name", 80, required=False)
+        if not google.LINK.fullmatch(url):
+            raise CheckoutError(400, "That doesn't look like a shared album link. In Google Photos, open the album, choose Share, then Create link, and copy that.")
+        if not self.store.allow("album:" + admin["id"], 100, 3600):
+            raise CheckoutError(429, "That's a lot of albums. Please wait an hour.")
+        if self.store.row("SELECT 1 FROM albums WHERE person=? AND url=?", pid, url):
+            raise CheckoutError(409, "They already have that album.")
+        try:
+            found = self.app.albums(url)
+        except google.Gone:
+            raise CheckoutError(404, "Google can't open that album. Check that sharing by link is turned on for it.") from None
+        except (OSError, ValueError) as error:
+            LOG.warning("Google Photos couldn't be read (%s).", type(error).__name__)
+            found = {"title": "", "cover": None}  # The link still works without a preview.
+        self.store.run("INSERT OR IGNORE INTO albums VALUES (?,?,?,?,?,?)", secrets.token_hex(8), pid, self.store.now(), title or found["title"] or "Photos", url, found["cover"])
+        return "album" if found["cover"] else "album-plain"
 
     def link_ratings(self, pid, who, limit):
         """Members link their own page, and admins can do it for them."""
@@ -712,14 +741,25 @@ class Request:
         if self.method == "GET":
             if action == "photo" and person["photo"]:
                 return self.send(person["photo"], content="image/jpeg")
+            if action == "album":
+                return self.cover(pid)
             if action:
                 raise CheckoutError(404, "That page doesn't exist.")
-            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now(), self.app.ratings_on(), store.coaching(pid, shared_only=False)))
+            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now(), self.app.ratings_on(), store.coaching(pid, shared_only=False), store.albums(pid)))
         back = f"/club/person/{pid}?notice="
         if action == "notes":
             notes = self.fields.get("notes", "").replace("\r\n", "\n")[:2000]
             store.update(pid, notes=notes, waiver=int(self.fields.get("waiver") == "1"), spond=int(self.fields.get("spond") == "1"))
             return self.go(back + "saved")
+        if action == "album":
+            said = self.add_album(pid, admin)
+            store.log(who, f"added a photo album for {person['name']}")
+            return self.go(back + said)
+        if action == "album-remove":
+            if not store.run("DELETE FROM albums WHERE id=? AND person=?", self.fields.get("id", ""), pid):
+                raise CheckoutError(404, "That album is already gone.")
+            store.log(who, f"removed a photo album for {person['name']}")
+            return self.go(back + "album-removed")
         if action == "coaching":
             note, share = self.fields.get("note", "").replace("\r\n", "\n").strip(), self.fields.get("share")
             if not 0 < len(note) <= 2000 or share not in {"yes", "no"}:

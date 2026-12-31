@@ -21,6 +21,7 @@ from membership import WEBHOOK, Membership
 from membership_admin import main as admin_command
 from membership_billing import live_problems
 from membership_fake import FakeStripe
+import membership_albums as google
 import membership_ratings as hema
 from membership_store import Store, open_backup
 
@@ -493,6 +494,28 @@ class MembershipTests(unittest.TestCase):
         a(page); a.post(page + "/coaching-hide", id=private); b("/account"); self.assertNotIn("knee", b.html)
         a(page); self.assertEqual(a.post(page + "/coaching-delete", id=private), 303); self.assertEqual(len(self.store.coaching(p["id"], shared_only=False)), 1)
         a(page); self.confirm(a, page + "/delete"); self.assertEqual(self.store.rows("SELECT * FROM coaching"), [])
+
+    def test_photo_albums(self):
+        b, p = self.buy(); other, q = self.buy(name="Other", email="other@example.com"); a = self.admin(); page = "/club/person/" + p["id"]; asked = []
+        self.app.albums = lambda url: (asked.append(url), {"title": "Fall <b>Open</b>", "cover": b"jpeg-bytes"})[1]
+        for bad in ("http://photos.app.goo.gl/abcdefgh1", "https://photos.app.goo.gl.evil.example/abcdefgh1", "https://evil.example/https://photos.app.goo.gl/abcdefgh1", "https://photos.google.com/album/abcdefghijkl", "javascript:alert(1)", "https://photos.app.goo.gl/abc@evil.example"):
+            a(page); self.assertEqual(a.post(page + "/album", link=bad), 400, bad)
+        self.assertEqual(asked, []); good = "https://photos.app.goo.gl/abcdefgh1"; a(page); self.assertEqual(a.post(page + "/album", link=good), 303, a.html)
+        a(page); self.assertEqual(a.post(page + "/album", link=good), 409); b("/account"); self.assertIn("Fall &lt;b&gt;Open", b.html); self.assertIn(good, b.html)
+        cover = re.search(r"/account/album\?id=\w+", b.html)[0]; self.assertEqual((b(cover), b.html, b.headers["Content-Type"]), (200, "jpeg-bytes", "image/jpeg"))
+        self.assertEqual((other(cover), Browser(self.app)(cover)), (404, 303)); other("/account"); self.assertNotIn(good, other.html); self.assertEqual(a(cover.replace("/account", page)), 200)
+        self.app.albums = lambda url: (_ for _ in ()).throw(OSError()); a(page); self.assertEqual(a.post(page + "/album", link=good + "2", title="Summer"), 303); b("/account"); self.assertIn("Summer", b.html)
+        self.app.albums = lambda url: (_ for _ in ()).throw(google.Gone()); a(page); self.assertEqual(a.post(page + "/album", link=good + "3"), 404)
+        b("/account"); b.post(page + "/album", link=good + "4"); self.assertEqual(b.to, "/club/sign-in")
+        album = self.store.albums(p["id"])[0]["id"]; a(page); self.assertEqual(a.post(f"/club/person/{q['id']}/album-remove", id=album), 404); a(page); self.assertEqual(a.post(page + "/album-remove", id=album), 303)
+        self.assertEqual(len(self.store.albums(p["id"])), 1); a(page); self.confirm(a, page + "/delete"); self.assertEqual(self.store.rows("SELECT * FROM albums"), [])
+
+    def test_album_previews_only_use_google(self):
+        meta = '<meta property="og:title" content="Fall Open · Dec 5"><meta property="og:image" content="%s">'; cover = "https://lh3.googleusercontent.com/pw/abcDEF_123=w600-h315-p-k"
+        self.assertEqual(google.details(meta % cover), ("Fall Open", cover)); self.assertEqual(google.details("<p>Hi</p>"), ("", ""))
+        for bad in ("http://169.254.169.254/latest/meta-data", "https://lh3.googleusercontent.com.evil.example/pw/abcdefghijk", "https://lh3.googleusercontent.com@evil.example/abcdefghijk"): self.assertEqual(google.details(meta % bad)[1], "", bad)
+        with self.assertRaises(google.Gone): google._Shared().redirect_request(None, None, 302, "", {}, "http://127.0.0.1/admin")
+        picture = io.BytesIO(); Image.new("RGB", (600, 315), "red").save(picture, "JPEG"); self.assertEqual(Image.open(io.BytesIO(google.small(picture.getvalue()))).size, (480, 252))
 
     # Stripe messages and schedule
     def test_webhooks(self):

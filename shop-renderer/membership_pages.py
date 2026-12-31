@@ -29,6 +29,7 @@ table{width:100%;border-collapse:collapse}th{text-align:left;font-size:14px;colo
 .filters a[aria-current]{background:var(--ink);color:#111}input,textarea{font:inherit;color:inherit;background:#0c0c0e;border:1px solid #5a5a65;border-radius:8px;min-height:46px;padding:10px 12px;width:100%}input[type=checkbox]{width:22px;min-height:22px;flex:none}textarea{min-height:110px}label{display:grid;gap:6px;font-weight:600;font-size:15px}label.check{display:flex;gap:10px;align-items:center;font-weight:500}
 .pass{aspect-ratio:1.6;background:linear-gradient(135deg,#2b2b31,#08080a 62%);border:1px solid #5b5b64;border-radius:18px;padding:clamp(16px,3vw,28px);display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden}.pass .logo{position:absolute;right:4%;top:6%;width:46%;mix-blend-mode:screen;opacity:.62}.pass>div{display:flex;gap:14px;align-items:center;z-index:1}.pass strong{font-size:clamp(24px,4vw,36px);display:block;overflow-wrap:anywhere}.face{width:72px;height:72px;border-radius:50%;object-fit:cover;border:2px solid #c3c4c8;flex:none}
 .line{display:flex;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line);flex-wrap:wrap}.line>*{overflow-wrap:anywhere}.hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(180px,.8fr);gap:24px;align-items:center}.hero img{mix-blend-mode:screen;width:min(100%,320px);justify-self:center}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}details form{margin-top:10px}
+.albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px;margin-top:16px}.album a{color:var(--ink);text-decoration:none;display:grid;gap:8px;font-size:15px}.album a:hover strong{text-decoration:underline}.album img,.album .blank{width:100%;aspect-ratio:1.9;object-fit:cover;border-radius:8px;border:1px solid var(--line);background:var(--up);display:grid;place-items:center;color:var(--soft)}
 .note{border-top:1px solid var(--line);padding:14px 0 4px;margin-top:14px;display:grid;gap:6px}.note .text{white-space:pre-wrap;overflow-wrap:anywhere}
 .rates{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:18px;margin:16px 0}.rates>div{display:flex;flex-direction:column;border-left:3px solid #a0394a;padding-left:14px}.rates .sm:first-child{flex:1}
 @media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}@media(max-width:640px){thead{display:none}tr{display:grid;grid-template-columns:1fr auto;padding:8px 0;border-top:1px solid var(--line)}td{border:0;padding:3px 0}td:nth-child(even){text-align:right}td:last-child{grid-column:1/-1;text-align:left}td:empty{display:none}.hero{grid-template-columns:1fr}.hero img{width:180px;grid-row:1;justify-self:start}}
@@ -197,7 +198,16 @@ def coaching_list(notes, manage=None):
     return "".join(map(one, notes[:3])) + rest
 
 
-def account(p, payments, csrf, said, waiting, now, ratings=False, notes=()):
+def album_grid(albums, covers, manage=None):
+    """Newest four first, with the rest one tap away. covers is the page that serves this person's pictures."""
+    def one(a):
+        picture = f'<img src="{covers}?id={a["id"]}" alt="" loading="lazy">' if a["has_cover"] else '<span class="blank">Photos</span>'
+        return f'<div class="album"><a href="{esc(a["url"])}" rel="noopener noreferrer" target="_blank">{picture}<strong>{esc(a["title"])}</strong></a>{manage(a) if manage else ""}</div>'
+    rest = f'<details><summary>Show {len(albums) - 4} more</summary><div class="albums">{"".join(map(one, albums[4:]))}</div></details>' if len(albums) > 4 else ""
+    return f'<div class="albums">{"".join(map(one, albums[:4]))}</div>{rest}' if albums else ""
+
+
+def account(p, payments, csrf, said, waiting, now, ratings=False, notes=(), albums=()):
     drops = [x for x in payments if x["kind"] == "drop_in" and x["status"] == "paid" and not x["refunded"]]
     status, nav = p["status"], '<a href="/account/profile">Profile</a>' + button("/account/sign-out", "Sign out", csrf)
     member = status in {"active", "past_due", "paused", "ending"}
@@ -223,10 +233,11 @@ def account(p, payments, csrf, said, waiting, now, ratings=False, notes=()):
     waiver = "" if p["waiver"] else f'<section class="panel gap"><h2>Waiver</h2><p class="soft">Haven\'t signed yet? Everyone needs one before training. We\'ll mark it once we have it.</p><p><a class="btn" href="{SITE}/Waiver/">Open the waiver</a></p></section>'
     rated = "" if not ratings else ratings_card(p) if p["hema_id"] else '<p class="soft sm">Do you compete? <a href="/account/profile#ratings">Show your HEMA Ratings here</a></p>'
     coached = f'<section class="panel"><h2>Coaching notes</h2>{coaching_list(notes)}</section>' if notes else ""
+    photos = f'<section class="panel"><h2>Your photos</h2>{album_grid(albums, "/account/album")}</section>' if albums else ""
     return page("Your account", (
         f'<div><h1>Welcome, {esc(p["name"].split()[0])}</h1><p class="soft" style="margin-top:8px">{hello}</p></div>{notice(said)}{alert}{todo}'
         f'<div class="two"><div class="col"><div class="pass"><img class="logo" src="{LOGO}" alt="">{tag(status, "Active member" if status == "active" else None)}<div>{face}<span><strong>{esc(p["name"])}</strong><span class="soft">{since}</span></span></div></div>{rated}{coached}{waiver}</div>'
-        f'<div class="col"><section class="panel gap">{box}</section><section class="panel"><div class="head"><h2>Payments</h2>{f"<span class=soft>{count(len(drops))}, {usd(sum(x["amount"] for x in drops))}</span>" if drops else ""}</div><div style="margin-top:12px">{payment_lines(payments)}</div></section></div></div>'
+        f'<div class="col"><section class="panel gap">{box}</section><section class="panel"><div class="head"><h2>Payments</h2>{f"<span class=soft>{count(len(drops))}, {usd(sum(x["amount"] for x in drops))}</span>" if drops else ""}</div><div style="margin-top:12px">{payment_lines(payments)}</div></section>{photos}</div></div>'
         '<p class="soft sm">Tip: open this page on your phone and choose "Add to Home Screen" to keep it one tap away.</p>'), nav=nav, home="/account")
 
 
@@ -346,7 +357,7 @@ def show_link(link, url, csrf, emailed, nonce):
         script=f'<script nonce="{nonce}">document.getElementById("copy").onclick=async e=>{{const i=document.getElementById("link");i.select();try{{await navigator.clipboard.writeText(i.value);e.target.textContent="Copied"}}catch{{e.target.textContent="Press Ctrl+C to copy"}}}}</script>')
 
 
-def person(p, payments, csrf, said, now, ratings=False, notes=()):
+def person(p, payments, csrf, said, now, ratings=False, notes=(), albums=()):
     base, status = f'/club/person/{p["id"]}', p["status"]
     drops = sum(x["kind"] == "drop_in" and x["status"] == "paid" and not x["refunded"] for x in payments)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
@@ -374,13 +385,17 @@ def person(p, payments, csrf, said, now, ratings=False, notes=()):
                 + f'<details><summary class="sm soft">Delete</summary>{button(base + "/coaching-delete", "Delete this note", csrf, id=n["id"])}</details></div>')
     coached = (f'<section class="panel" id="coaching"><h2>Coaching notes</h2><form class="gap" style="margin-top:14px" method="post" action="{base}/coaching">{hidden}<label>New note<textarea name="note" maxlength="2000" required placeholder="What went well, and what to work on next"></textarea></label>'
                f'<div class="row"><button class="main" name="share" value="yes">Share with student</button><button name="share" value="no">Save for admins only</button></div></form>{coaching_list(notes, manage)}</section>')
+    remove = lambda a: f'<details><summary class="sm soft">Remove</summary>{button(base + "/album-remove", "Remove album", csrf, id=a["id"])}</details>'
+    photos = (f'<section class="panel"><h2>Photo albums</h2>{album_grid(albums, base + "/album", remove)}<details><summary>Add a Google album</summary><form class="gap" method="post" action="{base}/album">{hidden}'
+              '<p class="soft">In Google Photos, open the album, choose Share, then Create link. Anyone who has that link can open the album.</p>'
+              + field("link", "Album link", kind="url", extra='required maxlength=500 placeholder="https://photos.app.goo.gl/..."') + field("title", "Name (leave empty to use the album's name)", extra="maxlength=80") + '<button>Add album</button></form></details></section>')
     contact = f'{esc(p["emergency_name"])} {esc(p["emergency_phone"])}'.strip() or "Not added"
     return page(p["name"], (
         f'<div class="head"><div class="row">{face}<div><h1>{esc(p["name"])}</h1><p style="margin-top:8px">{tag(status)}</p></div></div><div class="row">{acts}</div></div>{notice(said)}'
         f'<div class="two"><div class="col"><section class="panel"><h2>Details</h2><div style="margin-top:12px">{line("Next payment", next_payment({**p, "drops": drops}) or "None")}{line("Pays with", esc(p["card"]) or "Not saved")}{line("Drop-ins paid", drops)}{line("Email", esc(p["email"]))}{line("Phone", esc(p["phone"]) or "Not added")}{line("Emergency contact", contact)}</div>{pause}{stop}</section>'
         f'<form class="panel gap" method="post" action="{base}/notes">{hidden}<h2>To do and club notes</h2><label class="check"><input type="checkbox" name="waiver" value="1" {"checked" if p["waiver"] else ""}>Waiver done</label><label class="check"><input type="checkbox" name="spond" value="1" {"checked" if p["spond"] else ""}>Added to Spond</label><label>Private notes<textarea name="notes" maxlength="2000">{esc(p["notes"])}</textarea></label><p class="soft sm">Members can\'t see notes.</p><button class="main">Save</button></form></div>'
         f'<div class="col"><section class="panel"><h2>Payments</h2><div style="margin-top:12px">{payment_lines(payments, manage=refund)}</div></section>'
-        f'{coached}{rated}<section class="panel"><details><summary>Delete this person\'s details</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This ends any membership right away and erases their profile here. Stripe keeps its payment records.</p><button>Delete permanently</button></form></details></section></div></div>'), nav=admin_nav(csrf), home="/club")
+        f'{coached}{photos}{rated}<section class="panel"><details><summary>Delete this person\'s details</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This ends any membership right away and erases their profile here. Stripe keeps its payment records.</p><button>Delete permanently</button></form></details></section></div></div>'), nav=admin_nav(csrf), home="/club")
 
 
 def settings(me, admins, audit, paused, csrf, said, link="", backup=""):
