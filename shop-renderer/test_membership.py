@@ -254,8 +254,9 @@ class MembershipTests(unittest.TestCase):
         def ask(email="fencer@example.com"):
             self.sent.clear(); self.assertEqual(b("/account/sign-in", {"email": email}), 200)
             return re.search(r"https://\S+", self.sent[0][2])[0] if self.sent else None
-        self.assertIsNone(ask("nobody@example.com")); unknown = b.html
-        link = ask(); self.assertEqual(b.html, unknown)
+        same = lambda: re.sub(r'value="[\w-]{43}"', "", b.html).replace("nobody@", "fencer@")
+        self.assertIsNone(ask("nobody@example.com")); unknown = same()
+        link = ask(); self.assertEqual(same(), unknown)
         self.assertEqual(b(link), 200); self.assertEqual(b("/account"), 303)
         self.assertEqual(b(link, {}), 303); self.assertEqual(b("/account"), 200)
         self.assertRegex(b.cookie, r"^__Host-sc_member=.*HttpOnly; SameSite=Lax; Secure$")
@@ -263,6 +264,52 @@ class MembershipTests(unittest.TestCase):
         late = ask(); self.now += 901; self.assertEqual(b(late, {}), 404)
         self.now += 3700
         self.assertTrue(all(ask() for _ in range(4))); self.assertIsNone(ask())
+
+    def test_sign_in_code_works_where_the_link_cannot_open(self):
+        self.buy(); b, me = Browser(self.app), {"email": "fencer@example.com"}
+        def enter(code, ticket=None, **more):
+            return b("/account/sign-in", {**me, "ticket": ticket or self.ticket(b), "code": code, **more})
+        b("/account/sign-in", me); link, code = re.search(r"https://\S+", self.sent[-1][2])[0], self.code()
+        ticket = self.ticket(b); wrong = f"{(int(code) + 1) % 10**6:06d}"
+        self.assertEqual(enter(wrong), 403); self.assertIn("Check the newest email", b.html)
+        self.assertEqual(enter(code, email="other@example.com"), 403)
+        self.assertEqual((enter(code, ticket), b.to), (303, "/account")); self.assertEqual(b("/account"), 200)
+        self.assertEqual((b("/account/sign-in"), b.to), (303, "/account"))
+        # Signing in ends the link from the same email, and the code can't be used again.
+        b = Browser(self.app); self.assertEqual(b(link, {}), 404); self.assertEqual(enter(code, ticket), 403)
+        b("/account/sign-in", me); code, ticket = self.code(), self.ticket(b); self.now += 901
+        self.assertEqual(enter(code, ticket), 403); self.assertIn("expired", b.html)
+        # Five wrong guesses end the code.
+        self.now += 3700; b("/account/sign-in", me); code, ticket = self.code(), self.ticket(b)
+        for i in range(1, 6):
+            self.assertEqual(enter(f"{(int(code) + i) % 10**6:06d}", ticket), 403)
+        self.assertEqual(enter(code, ticket), 403); self.assertEqual(b("/account"), 303)
+        # A member's code never opens the club dashboard.
+        self.admin(); self.now += 3700; b("/account/sign-in", me)
+        self.assertEqual(b("/club/sign-in", {"email": "admin@example.com", "ticket": self.ticket(b), "code": self.code()}), 403)
+
+    def test_changing_email_ends_older_links(self):
+        b, p = self.buy(); old = self.store.new_token("signin", p["id"]); other = self.store.new_token("email", p["id"], "stranger@example.com")
+        self.store.new_code("member:fencer@example.com")
+        self.assertEqual(b("/account/email/" + self.store.new_token("email", p["id"], "new@example.com"), {}), 200)
+        self.assertEqual(self.store.person(p["id"])["email"], "new@example.com"); self.assertEqual(self.store.rows("SELECT * FROM tokens"), [])
+        self.assertEqual([Browser(self.app)(u, {}) for u in ("/account/sign-in/" + old, "/account/email/" + other)], [404, 404])
+
+    def test_go_back_and_return_after_signing_in(self):
+        b, p = self.buy(); page = "/club/person/" + p["id"]
+        b("/account/profile"); self.assertEqual(b.post("/account/profile", name="Fencer", phone="call me"), 400); self.assertIn('href="/account/profile">Go back', b.html)
+        a = self.admin(); a("/club/new/join"); self.assertEqual(a.post("/club/new/join", name="X", email="nope"), 400); self.assertIn('href="/club/new/join">Go back', a.html)
+        a(page); self.assertEqual(a.post(page + "/pause", until="soon"), 400); self.assertIn(f'href="{page}">Go back', a.html)
+        self.assertEqual(a("/club/person/0000000000000000"), 404); self.assertIn('href="/club">Go back', a.html)
+        self.assertEqual(a('/club/person/"><b>'), 404); self.assertNotIn('"><b>', a.html)
+        for wanted, lands in ((page, page), ("/club/people.csv", "/club")):
+            c = Browser(self.app); self.assertEqual((c(wanted), c.to), (303, "/club/sign-in")); c("/club/sign-in", self.GOOD)
+            c("/club/sign-in", {"email": "admin@example.com", "ticket": self.ticket(c), "code": self.code()}); self.assertEqual(c.to, lands)
+
+    def test_past_due_notices_say_what_happens_next(self):
+        b, p = self.buy(); self.fake.renew(self.sub(p), ok=False); self.app.tick()
+        b("/account?notice=card"); self.assertIn("Now tap Try payment again", b.html)
+        self.fake.edit("customers", p["customer"], {"card": "4242"}); b("/account"); b.post("/account/pay-now"); self.assertEqual(b.to, "/account?notice=paid")
 
     def test_cancel_undo_and_end(self):
         b, p = self.buy()

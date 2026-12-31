@@ -28,8 +28,9 @@ from membership_billing import CURRENT, Billing, is_live, stripe_key, webhook_se
 import membership_albums as google
 import membership_pages as pages
 import membership_ratings as hema
-from membership_store import Store, check_password, digest, hash_password
+from membership_store import TOKEN_SECONDS, Store, check_password, digest, hash_password
 from order_mail import EMAIL, gmail
+from owner_review import esc
 from storefront import CONTACT, ORIGIN, SITE
 
 LOG = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ WEBHOOK = "/api/membership/webhook"
 ROUTES = re.compile(r"/(join|drop-in|done|account|club)(/.*)?")
 PHONE = re.compile(r"[0-9+().\- x]{0,30}")
 PHOTO_BYTES = 8 * 1024 * 1024
-NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "album": "The album is added.", "album-plain": "The album is added, but Google didn't give us a preview picture.", "album-removed": "The album is off their account. It's still in your album list.",
+NOTICES = {"card": "Your card is up to date.", "card-due": "Your card is saved. Now tap Try payment again.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "album": "The album is added.", "album-plain": "The album is added, but Google didn't give us a preview picture.", "album-removed": "The album is off their account. It's still in your album list.",
            "album-saved": "Saved. Everyone you ticked can see the album.", "album-deleted": "The album is off everyone's account. It's still in your Google Photos.",
            "coaching-shared": "Saved. They can see this note on their account.", "coaching-private": "Saved. Only admins can see this note.", "coaching-deleted": "The note is deleted.",
            "their-ratings": "Their HEMA Ratings are linked. Check that the name matches.", "their-ratings-removed": "Their HEMA Ratings are removed.", "ratings": "Your HEMA Ratings are linked.", "ratings-removed": "Your HEMA Ratings are removed.",
@@ -50,6 +51,8 @@ NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your
            "admin-removed": "They can no longer open the dashboard.", "test-email": "Test email sent. Check your inbox."}
 # A fixed hash keeps sign-in equally slow when the email is unknown.
 DUMMY = hash_password("not a real password")
+# Pages worth returning to after signing in, such as one linked from an email.
+RETURN = re.compile(r"/club/(person/[0-9a-f]{16}|albums|settings)")
 
 
 class Membership:
@@ -379,6 +382,17 @@ class Request:
             raise CheckoutError(400, f"Choose a date from tomorrow up to {longest} days from now.")
         return int(datetime.combine(chosen, clock_time(12), pages.CLUB_TIME).timestamp())
 
+    def back(self, code):
+        """Where Go back leads after an error: the page the person was on, if there is one."""
+        area, page, item, *_ = self.path.strip("/").split("/") + ["", ""]
+        if area in {"join", "drop-in"}:
+            target = self.path if code != 409 else "/account"
+        elif area == "club":
+            target = f"/club/{page}/{item}" if page in {"person", "new"} else "/club/albums" if page == "albums" else "/club/settings" if page in {"admins", "remove-admin", "password", "test-email", "backup", "links", "lockdown"} else "/club"
+        else:
+            target = "/account/sign-in" if page == "sign-in" else "/account/profile" if page in {"profile", "photo", "ratings", "email"} else "/account"
+        return ("/club" if area == "club" else "/account") if self.method == "GET" and target == self.path else target
+
     def reply(self):
         try:
             if self.path == WEBHOOK:
@@ -392,8 +406,7 @@ class Request:
             area, *rest = self.path.strip("/").split("/")
             return {"join": self.personal, "drop-in": self.personal, "done": self.done, "account": self.account, "club": self.club}[area](*rest)
         except CheckoutError as e:
-            home = "/club" if self.path.startswith("/club") else "/account"
-            return self.send(pages.message("That didn't work", e.message, f'<p><a class="btn" href="{home}">Go back</a></p>'), e.code)
+            return self.send(pages.message("That didn't work", e.message, f'<p><a class="btn" href="{esc(self.back(e.code))}">Go back</a></p>'), e.code)
         except (ValueError, TypeError):
             return self.send(pages.message("That didn't work", "Please go back and check what you entered."), 400)
         except stripe_sdk.StripeError as error:
@@ -466,14 +479,16 @@ class Request:
         if not post:
             if not page:
                 link = next((l for l in store.waiting() if l["kind"] == "drop-in" and l["email"].lower() == person["email"].lower()), None)
-                if self.query.get("notice") == "card":
+                said = self.query.get("notice")
+                if said == "card":
                     billing.sync(pid)
                     person = store.person(pid)
-                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(self.query.get("notice"), ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now(), self.app.ratings_on(), store.coaching(pid), store.albums(pid)))
+                    said = "card-due" if person["status"] == "past_due" else said
+                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(said, ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now(), self.app.ratings_on(), store.coaching(pid), store.albums(pid)))
             if page == "profile":
                 return self.send(pages.profile(person, csrf, NOTICES.get(self.query.get("notice"), ""), self.app.ratings_on()))
             if page == "cancel" and person["status"] in {"active", "past_due", "paused"}:
-                return self.send(pages.cancel(person, csrf))
+                return self.send(pages.cancel(person, csrf, store.now()))
             if page == "album":
                 return self.cover(self.query.get("id", ""), pid)
             if page == "photo" and person["photo"]:
@@ -489,7 +504,8 @@ class Request:
             return self.go(billing.card_page(person, self.app.base))
         if page == "pay-now":
             billing.pay_now(person)
-            return self.go("/account?notice=paid")
+            # A bank payment takes days, so it isn't "received" yet.
+            return self.go("/account?notice=" + ("processing" if any(p["status"] == "pending" for p in store.payments(pid)) else "paid"))
         if page == "cancel":
             billing.cancel(person)
             self.app._later(self.app.announce, pid)
@@ -609,19 +625,34 @@ class Request:
             found = store.use_token("signin", token)
             if not found or not store.person(found["subject"]):
                 raise CheckoutError(404, "This sign-in link was already used. Please ask for a new one.")
-            self.set_cookie("member", store.start_session("member", found["subject"]), 30 * 86400)
-            return self.go("/account")
+            return self.let_in(store.person(found["subject"]))
         if self.method == "GET":
-            return self.send(pages.sign_in())
-        email = self.email()
+            return self.go("/account") if self.signed_in("member")[0] else self.send(pages.sign_in())
+        email, ticket = self.email(), self.fields.get("ticket", "")
+        if ticket:
+            if store.use_code("member:" + email, ticket, self.fields.get("code", "")):
+                person = store.person_by("email", email)
+                if person:
+                    return self.let_in(person)
+            elif store.peek_token("code", ticket):
+                return self.send(pages.sign_in_code(email, ticket, "That code didn't match. Check the newest email."), 403)
+            return self.send(pages.sign_in("That code has expired. Please ask for a new one."), 403)
+        ticket = secrets.token_urlsafe(32)  # Looks the same when there are too many requests or no account.
         if store.allow("signin-all", 200, 3600) and store.allow("signin:" + email, 4, 3600):
+            ticket, code = store.new_code("member:" + email, TOKEN_SECONDS["signin"])
             def work():
                 person = store.person_by("email", email)
                 if person:
                     link = f"{self.app.base}/account/sign-in/{store.new_token('signin', person['id'])}"
-                    self.app.mail(person["email"], "Your Steel Crown sign-in link", f"Hi {person['name'].split()[0]},\n\nUse this link to sign in. It works once, for 15 minutes.\n\n{link}\n\nIf you didn't ask for this, you can ignore it.")
+                    self.app.mail(person["email"], "Your Steel Crown sign-in link", f"Hi {person['name'].split()[0]},\n\nUse this to sign in. It works once, for 15 minutes.\n\n{link}\n\nOr type the code on the page where you asked to sign in.\n\nYour code is {code}\n\nNever share this code. If you didn't ask for it, you can ignore this email.")
             self.app._later(work)
-        return self.send(pages.sign_in(sent=True))
+        return self.send(pages.sign_in_code(email, ticket))
+
+    def let_in(self, person):
+        """Signs a member in, and ends the unused link or code from the same email."""
+        self.store.run("DELETE FROM tokens WHERE (purpose='signin' AND subject=?) OR (purpose='code' AND subject=?)", person["id"], "member:" + person["email"].lower())
+        self.set_cookie("member", self.store.start_session("member", person["id"]), 30 * 86400)
+        return self.go("/account")
 
     @staticmethod
     def photo(data):
@@ -652,6 +683,8 @@ class Request:
             return self.club_setup(item)
         admin, csrf = self.signed_in("admin")
         if not admin:
+            if not post and RETURN.fullmatch(self.path):
+                self.set_cookie("next", self.path, 1800)
             return self.go("/club/sign-in")
         said, who, now = NOTICES.get(self.query.get("notice"), ""), admin["name"], store.now()
         if page == "sign-out" and post:
@@ -864,7 +897,9 @@ class Request:
                 return self.send(pages.admin_sign_in("That code has expired. Please sign in again."), 403)
             store.log(admin["name"], "signed in")
             self.set_cookie("admin", store.start_session("admin", admin["id"]), 12 * 3600)
-            return self.go("/club")
+            back = self.get_cookie("next")
+            self.set_cookie("next", "", 0)
+            return self.go(back if RETURN.fullmatch(back) else "/club")
         if not (store.allow("club-all", 60, 900) and store.allow("club:" + email, 8, 900)):
             return self.send(pages.admin_sign_in("Too many tries. Wait 15 minutes."), 429)
         admin = store.admin(email, "email")

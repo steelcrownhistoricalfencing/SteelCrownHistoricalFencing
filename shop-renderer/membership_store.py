@@ -146,8 +146,9 @@ class Store:
                            (p["id"], pid, p["kind"], p["amount"], p["refunded"], p["status"], p["at"], p["receipt"]))
 
     def change_email(self, person, email):
-        """Their unused links follow, so an invite sent to the old address still reaches this account."""
+        """Their unused invites follow, so one sent to the old address still reaches this account. Older sign-in and email-change links stop working."""
         with self.tx() as db:
+            db.execute("DELETE FROM tokens WHERE subject IN (?,?)", (person["id"], "member:" + person["email"].lower()))
             db.execute("UPDATE people SET email=? WHERE id=?", (email, person["id"]))
             db.execute("UPDATE links SET email=? WHERE email=? AND state='open'", (email, person["email"]))
 
@@ -297,12 +298,12 @@ class Store:
     def admin(self, value, field="id"):
         return self.row(f"SELECT * FROM admins WHERE {'email' if field == 'email' else 'id'}=?", value)
 
-    def new_code(self, subject):
-        """(ticket for the page, 6-digit code for the email). Good for one subject, 10 minutes and 5 guesses."""
+    def new_code(self, subject, seconds=TOKEN_SECONDS["code"]):
+        """(ticket for the page, 6-digit code for the email). Good for one subject, 10 minutes unless told otherwise, and 5 guesses."""
         code = f"{secrets.randbelow(10**6):06d}"
         self.run("DELETE FROM tokens WHERE purpose='code' AND subject=?", subject)
         ticket = self.new_token("code", subject)
-        self.run("UPDATE tokens SET data=? WHERE hash=?", self._code_hash(ticket, code), digest(ticket))
+        self.run("UPDATE tokens SET data=?, expires=? WHERE hash=?", self._code_hash(ticket, code), self.now() + seconds, digest(ticket))
         return ticket, code
 
     def _code_hash(self, ticket, code):
