@@ -1,5 +1,6 @@
 """Look and wording of the membership pages. Every value from a person is escaped here."""
 from datetime import datetime
+import re
 from zoneinfo import ZoneInfo
 
 from owner_review import esc
@@ -89,6 +90,32 @@ def message(title, text, action="", *, nav=""):
 
 def notice(text):
     return f'<section class="panel good" role="status"><strong>{esc(text)}</strong></section>' if text else ""
+
+
+# Emails ----------------------------------------------------------------------
+EMAIL_BUTTONS = (("/account/sign-in/", "Sign in"), ("/account/email/", "Confirm my email"), ("/account", "Open my account"), ("/join/", "Join Steel Crown"),
+                 ("/drop-in/", "Pay $20"), ("/Waiver/", "Open the waiver"), ("/club", "Open the dashboard"))
+
+
+def email(title, text):
+    """The designed version of a plain email. A line that is only a link becomes a button, and a code is shown large."""
+    parts = []
+    for block in text.split("\n\n"):
+        for row in block.split("\n"):
+            code = re.fullmatch(r"Your code is (\d{6})", row)
+            if re.fullmatch(r"https?://\S+", row):
+                label = next((name for path, name in EMAIL_BUTTONS if path in row), "Open")
+                parts.append(f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin:4px 0 22px"><tr><td style="background:#a0394a;border-radius:8px"><a href="{esc(row)}" style="display:inline-block;padding:13px 24px;color:#ffffff;font-weight:600;text-decoration:none">{label}</a></td></tr></table>')
+            elif code:
+                parts.append(f'<p style="margin:0 0 18px">Your code is</p><p style="margin:0 0 22px;font-size:36px;font-weight:700;letter-spacing:6px;color:#111114">{code[1]}</p>')
+            elif row:
+                parts.append(f'<p style="margin:0 0 18px">{esc(row)}</p>')
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{esc(title)}</title></head><body style="margin:0;padding:0;background:#ececef"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ececef"><tr><td align="center" style="padding:24px 12px">'
+            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.55;color:#2b2b31">'
+            f'<tr><td style="background:#000000;padding:16px 28px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td><img src="{LOGO}" width="56" height="56" alt="" style="display:block"></td><td style="padding-left:14px;color:#ffffff;font-size:17px;font-weight:700">Steel Crown Historical Fencing</td></tr></table></td></tr>'
+            f'<tr><td style="padding:30px 28px 10px"><h1 style="margin:0 0 20px;font-size:25px;line-height:1.25;color:#111114">{esc(title)}</h1>{"".join(parts)}</td></tr>'
+            f'<tr><td style="padding:16px 28px 24px;border-top:1px solid #e2e2e6;font-size:13px;color:#5d5d66">Steel Crown Historical Fencing, Belmont, North Carolina<br>Questions? Reply to this email.</td></tr></table></td></tr></table></body></html>')
 
 
 # Links people are sent ------------------------------------------------------
@@ -299,7 +326,7 @@ def person(p, payments, csrf, said, now):
     if status in {"drop_in", "ended", "none"}:
         acts += f'<a class="btn main" href="/club/new/join?person={p["id"]}">Invite to membership</a><a class="btn" href="/club/new/drop-in?person={p["id"]}">Send drop-in link</a>'
     pause = f'<details><summary>Pause payments</summary><form class="gap" method="post" action="{base}/pause">{hidden}{field("until", "Restart on", kind="date", extra="required")}<button>Pause</button></form></details>' if status == "active" else ""
-    stop = f'<details><summary>Cancel membership</summary><form class="gap" method="post" action="{base}/cancel">{hidden}<p class="soft">They can train until the month they paid for ends, and won\'t be charged again.</p><button>Cancel membership</button></form></details>' if status in {"active", "past_due", "paused"} else ""
+    stop = f'<details><summary>Cancel membership</summary><form class="gap" method="post" action="{base}/cancel">{hidden}<p class="soft">{"Their membership ends today, and the unpaid $60 is dropped." if status == "past_due" else "They can train until the month they paid for ends, and won't be charged again."}</p><button>Cancel membership</button></form></details>' if status in {"active", "past_due", "paused"} else ""
     def refund(x):
         if x["status"] != "paid" or x["refunded"]:
             return ""
@@ -314,13 +341,14 @@ def person(p, payments, csrf, said, now):
         f'<section class="panel"><details><summary>Delete this person\'s details</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This ends any membership right away and erases their profile here. Stripe keeps its payment records.</p><button>Delete permanently</button></form></details></section></div></div>'), nav=admin_nav(csrf), home="/club")
 
 
-def settings(admins, audit, paused, csrf, said, link="", backup=""):
+def settings(me, admins, audit, paused, csrf, said, link="", backup=""):
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     rows = "".join(line(day(a["at"], True) + f", {local(a['at']):%I:%M %p}".replace(" 0", " "), f'{esc(a["who"])}: {esc(a["action"])}') for a in audit) or '<p class="soft">Nothing yet.</p>'
     made = f'<section class="panel good gap"><strong>Send this setup link to them privately. It works once and lasts 24 hours.</strong><input readonly value="{esc(link)}" aria-label="Setup link"></section>' if link else ""
-    return page("Settings", (f'<h1>Settings</h1>{notice(said)}{made}<div class="two"><div class="col"><section class="panel gap"><h2>Admins</h2><div>{"".join(line(esc(a["name"]), esc(a["email"])) for a in admins)}</div><p class="soft">Every admin can do everything, including refunds.</p>'
+    return page("Settings", (f'<h1>Settings</h1>{notice(said)}{made}<div class="two"><div class="col"><section class="panel gap"><h2>Admins</h2><div>{"".join(line(esc(a["name"]) + (" (you)" if a["id"] == me else ""), esc(a["email"])) + (button("/club/remove-admin", "Remove " + esc(a["name"]), csrf, admin=a["id"]) if a["id"] != me else "") for a in admins)}</div><p class="soft">Every admin can do everything, including refunds.</p>{button("/club/password", "Change my password", csrf)}'
         f'<details><summary>Add an admin</summary><form class="gap" method="post" action="/club/admins">{hidden}{field("name", "Name")}{field("email", "Email", kind="email", extra="required maxlength=254")}<button class="main">Create setup link</button></form></details></section>'
         f'<section class="panel gap"><h2>New payments</h2><p>{"Invites and drop-in links are <strong>paused</strong>. Current members are still charged." if paused else "Invites and drop-in links are working."}</p>{button("/club/links", "Turn links back on" if paused else "Pause all links", csrf, state="on" if paused else "off")}</section>'
+        f'<section class="panel gap"><h2>Email</h2><p class="soft">Sends a short message to you, to check that the club\'s email works.</p>{button("/club/test-email", "Send a test email", csrf)}</section>'
         f'<section class="panel gap"><h2>Backup</h2><p class="soft">The server keeps 14 daily copies. {backup}</p><p class="soft">You can also download one. It opens only with the passphrase you choose, and we can\'t recover that for you.</p><details><summary>Download an encrypted backup</summary><form class="gap" method="post" action="/club/backup">{hidden}<button>Download</button></form></details></section>'
         f'<section class="panel gap"><h2>Emergency</h2><p class="soft">Signs out every member and admin, and pauses all links. Use this if you think someone got in.</p><form class="gap" method="post" action="/club/lockdown">{hidden}<button>Sign everyone out</button></form></section></div>'
         f'<section class="panel"><h2>Recent changes</h2><div style="margin-top:12px">{rows}</div></section></div>'), nav=admin_nav(csrf), home="/club")

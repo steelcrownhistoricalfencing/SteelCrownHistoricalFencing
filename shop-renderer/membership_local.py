@@ -80,7 +80,7 @@ def build(directory, port, *, stripe_key="", samples=True):
     directory.mkdir(parents=True, exist_ok=True)
     fake = None if stripe_key else FakeStripe(base=base + "/practice", path=directory / "practice.json")
     env = {"MEMBERSHIP_STRIPE_TEST_KEY": stripe_key, "MEMBERSHIP_DATA_DIR": str(directory), "MEMBERSHIP_BASE_URL": base, "SHOP_MAIL_USER": "practice@example.com", "SHOP_MAIL_PASSWORD": "practice"}
-    app = Membership(env, client=fake, send=lambda user, password, m: inbox.insert(0, (time.time(), m["To"], m["Subject"], m.get_content())))
+    app = Membership(env, client=fake, send=lambda user, password, m: inbox.insert(0, (time.time(), m["To"], m["Subject"], m.get_body(("html",)).get_content())))
     new = not (directory / "members.sqlite3").exists()
     app.billing.set_up()
     if fake and new and samples:
@@ -108,8 +108,8 @@ def build(directory, port, *, stripe_key="", samples=True):
         if fake and re.fullmatch(r"/practice/(pay|card)/\w+", path):
             return practice(path, environ["REQUEST_METHOD"], reply)
         if path == "/inbox":
-            cards = "".join(f'<section class="panel gap"><p class="soft sm">To {escape(to)}, {time.strftime("%I:%M %p", time.localtime(at)).lstrip("0")}</p><h2>{escape(subject)}</h2><p style="white-space:pre-wrap;overflow-wrap:anywhere">'
-                            + re.sub(r"(https?://\S+)", r'<a href="\1">\1</a>', escape(text.strip())) + "</p></section>" for at, to, subject, text in inbox)
+            cards = "".join(f'<section class="panel gap"><p class="soft sm">To {escape(to)}, {time.strftime("%I:%M %p", time.localtime(at)).lstrip("0")}</p><h2>{escape(subject)}</h2>'
+                            f'<iframe title="{escape(subject)}" sandbox="allow-top-navigation-by-user-activation" style="width:100%;height:560px;border:0;border-radius:8px" srcdoc="{escape(html.replace("<head>", "<head><base target=_top>", 1))}"></iframe></section>' for at, to, subject, html in inbox)
             return reply(pages.page("Practice inbox", '<div><h1>Practice inbox</h1><p class="soft" style="margin-top:8px">Emails the system would send. Nothing really goes out.</p></div>' + (cards or '<p class="soft">No emails yet.</p>'), narrow=True))
         return reply("", base + "/club")
     return app, serve, inbox

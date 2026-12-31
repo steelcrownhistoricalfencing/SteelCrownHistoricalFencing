@@ -68,7 +68,7 @@ class MembershipTests(unittest.TestCase):
 
     def keep(self, user, password, m):
         self.files = [part.get_content() for part in m.iter_attachments()]
-        self.sent.append((m["To"], m["Subject"], m.get_body().get_content()))
+        self.sent.append((m["To"], m["Subject"], m.get_body(("plain",)).get_content()))
 
     def invite(self, kind="join", name="Example Fencer", email="fencer@example.com", first=None):
         return self.app.link_url(self.store.new_link(kind, name, email, first))
@@ -124,7 +124,7 @@ class MembershipTests(unittest.TestCase):
         for text in ("Welcome to Steel Crown!", "February 12", "$60 paid", "Active member"):
             self.assertIn(text, b.html)
         self.assertEqual([s[0] for s in self.sent], ["fencer@example.com", "steelcrownhistoricalfencing@gmail.com"])
-        self.app.finish(fields["id"])
+        self.app.billing.finish(fields["id"])
         self.assertEqual(len(self.sent), 2)
 
     def test_switching_from_spond_starts_later(self):
@@ -402,6 +402,52 @@ class MembershipTests(unittest.TestCase):
         path = re.search(r"/club/setup/[\w-]+", b.html)[0]; self.assertEqual(Browser(self.app)(path), 200); setup = path
         b("/club/settings"); self.assertEqual(self.confirm(b, "/club/lockdown"), 303)
         self.assertEqual((b("/club"), member("/account")), (303, 303)); self.assertEqual((Browser(self.app)(self.invite()), Browser(self.app)(setup)), (404, 404))
+
+    def test_paying_works_when_email_is_broken(self):
+        self.app.send = lambda *a: (_ for _ in ()).throw(OSError())
+        b, p = self.buy(); self.assertIn("all set", b.html); self.assertEqual(self.sent, [])
+        self.assertEqual(b.post("/account/cancel"), 303); b("/account"); self.assertEqual(b.post("/account/undo"), 303)
+        self.app.send = self.keep; self.app.tick(); self.app.tick()
+        self.assertEqual(sorted(s[1] for s in self.sent), ["[TEST] New member: Example Fencer", "[TEST] Welcome to Steel Crown"])
+
+    def test_designed_emails(self):
+        self.app.send = lambda user, password, m: self.sent.append(m)
+        self.buy(name="A <b>Fencer</b>"); html = self.sent[0].get_body(("html",)).get_content()
+        self.assertIn(f'href="{BASE}/account"', html); self.assertIn("Open my account", html); self.assertIn("Open the waiver", html)
+        club = self.sent[1].get_body(("html",)).get_content(); self.assertIn("&lt;b&gt;Fencer", club); self.assertNotIn("<b>Fencer", club)
+        for m in self.sent: self.assertIn("Hi A" if m is self.sent[0] else "Fencer", m.get_body(("plain",)).get_content())
+
+    def test_deleting_closes_open_payment_pages(self):
+        _, p = self.buy("drop-in"); b = Browser(self.app); b(self.invite("drop-in"), {"name": "Example Fencer"}); sid = b.to.rsplit("/", 1)[1]
+        a = self.admin(); page = "/club/person/" + p["id"]; a(page); self.assertEqual(self.confirm(a, page + "/delete"), 303)
+        self.assertEqual(self.fake.db["sessions"][sid]["status"], "expired")
+
+    def test_invite_follows_a_changed_email(self):
+        b, p = self.buy("drop-in"); url = self.invite(); b("/account/profile"); self.sent.clear(); b.post("/account/email", email="new@example.com")
+        b(re.search(r"https://\S+", self.sent[0][2])[0], {}); self.assertEqual(b(url, {"name": "Example Fencer"}), 303)
+        sid = b.to.rsplit("/", 1)[1]; self.fake.complete(sid); b("/done?session=" + sid)
+        self.assertEqual([(x["id"], x["email"], x["status"]) for x in self.store.rows("SELECT * FROM people")], [(p["id"], "new@example.com", "active")])
+
+    def test_admin_undo_lets_the_next_cancellation_be_announced(self):
+        _, p = self.buy(); a = self.admin(); page = "/club/person/" + p["id"]; self.sent.clear()
+        for action in ("cancel", "undo", "cancel"): a(page); self.assertEqual(a.post(f"{page}/{action}"), 303)
+        self.assertEqual([s[1] for s in self.sent].count("[TEST] Your Steel Crown membership is canceled"), 2)
+
+    def test_admins_can_be_removed_and_change_passwords(self):
+        b = self.admin(); path = "/club/setup/" + self.store.new_token("admin", "co@example.com", "Cofounder"); Browser(self.app)(path, {"password": "another good password"})
+        co, me = self.store.admin("co@example.com", "email"), self.store.admin("admin@example.com", "email")
+        other = Browser(self.app); other.jar["__Host-sc_admin"] = self.store.start_session("admin", co["id"]); self.assertEqual(other("/club"), 200)
+        spare = "/club/setup/" + self.store.new_token("admin", "spare@example.com", "Spare")
+        b("/club/settings"); self.assertEqual(b.post("/club/remove-admin", admin=me["id"]), 409)
+        b("/club/settings"); self.assertEqual(self.confirm(b, "/club/remove-admin", admin=co["id"]), 303)
+        self.assertEqual((other("/club"), Browser(self.app)(spare), self.store.admin(co["id"])), (303, 404, None))
+        b("/club/settings"); self.assertEqual(self.confirm(b, "/club/password"), 303); setup = b.to
+        self.assertEqual(b(setup, {"password": "a brand new password"}), 303); self.assertEqual(b("/club"), 303)
+        self.assertEqual(b("/club/sign-in", self.GOOD), 403); self.assertEqual(b("/club/sign-in", {**self.GOOD, "password": "a brand new password"}), 200)
+
+    def test_test_email(self):
+        b = self.admin(); b("/club/settings"); self.sent.clear(); self.assertEqual(b.post("/club/test-email"), 303); self.assertEqual(self.sent[0][0], "admin@example.com")
+        self.app.send = lambda *a: (_ for _ in ()).throw(OSError()); b("/club/settings"); self.assertEqual(b.post("/club/test-email"), 503)
 
     # Stripe messages and schedule
     def test_webhooks(self):

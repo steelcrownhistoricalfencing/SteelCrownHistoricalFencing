@@ -41,7 +41,8 @@ NOTICES = {"card": "Your card is up to date.", "saved": "Saved.", "photo": "Your
            "drop-in": "You're paid. See you in class!", "processing": "Your bank payment is processing, which can take a few days. Please don't pay again.",
            "paused": "Payments are paused.", "resumed": "Payments are back on.", "waived": "That payment is waived.", "refunded": "The refund is on its way.",
            "deleted": "Their details are deleted.", "link-canceled": "That link no longer works.", "refreshed": "Everything matches Stripe.",
-           "links": "Links updated.", "undone": "The cancellation is undone.", "stopped": "Their membership is canceled."}
+           "links": "Links updated.", "undone": "The cancellation is undone.", "stopped": "Their membership is canceled.",
+           "admin-removed": "They can no longer open the dashboard.", "test-email": "Test email sent. Check your inbox."}
 # A fixed hash keeps sign-in equally slow when the email is unknown.
 DUMMY = hash_password("not a real password")
 
@@ -83,6 +84,7 @@ class Membership:
         message["From"], message["To"] = f'Steel Crown Historical Fencing <{self.env["SHOP_MAIL_USER"]}>', to
         message["Subject"], message["Reply-To"] = ("" if is_live(self.env) else "[TEST] ") + " ".join(subject.split()), CONTACT
         message.set_content(text + "\n\nSteel Crown Historical Fencing\n")
+        message.add_alternative(pages.email(subject, text), subtype="html")
         if attachment:
             message.add_attachment(attachment[1], maintype="application", subtype="octet-stream", filename=attachment[0])
         self.send(self.env["SHOP_MAIL_USER"], self.env["SHOP_MAIL_PASSWORD"], message)
@@ -97,14 +99,17 @@ class Membership:
                 self.store.run("DELETE FROM sent WHERE key=?", key)
                 raise
 
+    @staticmethod
+    def _safely(work, *args):
+        """One failure must not stop everything after it. The hourly check tries again."""
+        try:
+            work(*args)
+        except Exception as error:
+            LOG.warning("Membership work needs a retry (%s).", type(error).__name__)
+
     def _later(self, work, *args):
-        """Runs after the reply, so its timing doesn't reveal who has an account."""
-        def safely():
-            try:
-                work(*args)
-            except Exception as error:
-                LOG.warning("Membership email failed (%s).", type(error).__name__)
-        threading.Thread(target=safely, daemon=True).start() if self.background else safely()
+        """Runs after the reply, so slow or broken email never delays a page or reveals who has an account."""
+        threading.Thread(target=self._safely, args=(work, *args), daemon=True).start() if self.background else self._safely(work, *args)
 
     def link_url(self, link):
         return f"{self.base}/{link['kind']}/{self.store.link_token(link)}"
@@ -134,20 +139,22 @@ class Membership:
             self.mail_once(f"canceled:{pid}:{p['subscription']}", p["email"], "Your Steel Crown membership is canceled", f"Hi {first},\n\nYour membership is canceled. {until}You won't be charged again. We hope to see you back sometime.\n\n{sign_in}")
             self.mail_once(f"canceled-club:{pid}:{p['subscription']}", CONTACT, f"Membership canceled: {p['name']}", f"{p['name']} canceled. {until.replace('You', 'They')}\n\n{self.base}/club/person/{pid}")
 
+    def undo_cancel(self, person):
+        self.billing.undo_cancel(person)
+        # So a later cancellation is announced again.
+        self.store.run("DELETE FROM sent WHERE key IN (?,?)", *(f"{k}:{person['id']}:{person['subscription']}" for k in ("canceled", "canceled-club")))
+
     def refresh(self, pid):
         self.billing.sync(pid)
         self.announce(pid)
 
-    def finish(self, sid):
-        person, link = self.billing.finish(sid)
-        if person:
-            joined = link["kind"] == "join"
-            what = "Your membership is set up." if joined else "Your $20 drop-in is paid."
-            self.mail_once("welcome:" + link["id"], person["email"], "Welcome to Steel Crown" if joined else "You're paid for class",
-                           f"Hi {person['name'].split()[0]},\n\n{what} You can see your payments and update your details here:\n{self.base}/account\n\nIf you haven't signed the waiver yet, please do it before you train:\n{SITE}/Waiver/")
-            self.mail_once("joined-club:" + link["id"], CONTACT, ("New member: " if joined else "Drop-in paid: ") + person["name"],
-                           f"{person['name']} {'joined' if joined else 'paid for a drop-in'}. Check their waiver and Spond.\n\n{self.base}/club/person/{person['id']}")
-        return person, link
+    def welcome(self, person, link):
+        joined = link["kind"] == "join"
+        what = "Your membership is set up." if joined else "Your $20 drop-in is paid."
+        self.mail_once("welcome:" + link["id"], person["email"], "Welcome to Steel Crown" if joined else "You're paid for class",
+                       f"Hi {person['name'].split()[0]},\n\n{what} You can see your payments and update your details here:\n{self.base}/account\n\nIf you haven't signed the waiver yet, please do it before you train:\n{SITE}/Waiver/")
+        self.mail_once("joined-club:" + link["id"], CONTACT, ("New member: " if joined else "Drop-in paid: ") + person["name"],
+                       f"{person['name']} {'joined' if joined else 'paid for a drop-in'}. Check their waiver and Spond.\n\n{self.base}/club/person/{person['id']}")
 
     # Scheduled work -----------------------------------------------------------
     def start(self):
@@ -166,13 +173,11 @@ class Membership:
     def tick(self):
         now = self.store.now()
         for p in self.store.rows("SELECT id FROM people WHERE customer IS NOT NULL"):
-            try:
-                self.refresh(p["id"])
-            except Exception as error:
-                # One person's problem must not stop everyone else's check.
-                LOG.warning("Membership check skipped someone (%s).", type(error).__name__)
+            self._safely(self.refresh, p["id"])
+        for link in self.store.rows("SELECT * FROM links WHERE state='used' AND person IS NOT NULL AND sent>?", now - 30 * 86400):
+            self._safely(self.welcome, self.store.person(link["person"]), link)
         for p in self.store.rows("SELECT * FROM people WHERE status='active' AND reminders=1 AND period_end>? AND period_end<=?", now, now + 3 * 86400):
-            self.mail_once(f"remind:{p['id']}:{p['period_end']}", p["email"], "Your Steel Crown payment is coming up", f"Hi {p['name'].split()[0]},\n\nYour $60 membership renews on {pages.day(p['period_end'])}. You don't need to do anything.\n\nTo change your card, turn off these reminders or cancel:\n{self.base}/account")
+            self._safely(self.mail_once, f"remind:{p['id']}:{p['period_end']}", p["email"], "Your Steel Crown payment is coming up", f"Hi {p['name'].split()[0]},\n\nYour $60 membership renews on {pages.day(p['period_end'])}. You don't need to do anything.\n\nTo change your card, turn off these reminders or cancel:\n{self.base}/account")
         if self.store.once("backup:" + time.strftime("%Y%m%d", time.gmtime(now))):
             self.store.backup()
         self.send_backup()
@@ -207,7 +212,9 @@ class Membership:
         try:
             if kind.startswith("checkout.session."):
                 if self.store.row("SELECT 1 FROM links WHERE checkout=?", thing.get("id")):
-                    self.finish(thing["id"])
+                    person, link = self.billing.finish(thing["id"])
+                    if person:
+                        self.welcome(person, link)
             else:
                 person = self.store.person_by("customer", thing.get("id") if kind.startswith("customer.") and thing.get("object") == "customer" else thing.get("customer"))
                 if person:
@@ -313,6 +320,7 @@ class Request:
             if self.store.use_code(subject, ticket, self.fields.get("code", "")):
                 return None
             if not self.store.peek_token("code", ticket):
+                # Expired, or too many wrong guesses.
                 raise CheckoutError(403, "That code has expired. Start again.")
             error = "That code didn't match. Check the newest email."
         else:
@@ -384,9 +392,10 @@ class Request:
         return self.go(url)
 
     def done(self):
-        person, link = self.app.finish(self.query.get("session", ""))
+        person, link = self.billing.finish(self.query.get("session", ""))
         if person is None:
             return self.send(pages.message("You haven't paid yet", "Nothing was charged.", f'<p><a class="btn main" href="{self.app.link_url(link)}">Try again</a></p>'))
+        self.app._later(self.app.welcome, person, link)
         # Only the browser that opened the personal link is signed in, and only once.
         if hmac.compare_digest(self.get_cookie("pay").encode(), self.pay_proof(link).encode()) and self.store.once("signed-in:" + link["id"]):
             self.set_cookie("member", self.store.start_session("member", person["id"]), 30 * 86400)
@@ -415,7 +424,7 @@ class Request:
             if not person or store.person_by("email", found["data"]):
                 raise CheckoutError(409, "That email can't be used.")
             billing.change_email(person, found["data"])
-            store.update(person["id"], email=found["data"])
+            store.change_email(person, found["data"])
             store.end_sessions("member", person["id"])
             self.app._later(self.app.mail, person["email"], "Your Steel Crown email was changed", "Your sign-in email was changed. If this wasn't you, reply to this email right away.")
             return self.send(pages.message("Your email is changed", "Sign in again with your new email.", '<p><a class="btn main" href="/account/sign-in">Sign in</a></p>'))
@@ -452,11 +461,10 @@ class Request:
             return self.go("/account?notice=paid")
         if page == "cancel":
             billing.cancel(person)
-            self.app.announce(pid)
+            self.app._later(self.app.announce, pid)
             return self.go("/account?notice=canceled")
         if page == "undo":
-            billing.undo_cancel(person)
-            store.run("DELETE FROM sent WHERE key IN (?,?)", *(f"{k}:{pid}:{person['subscription']}" for k in ("canceled", "canceled-club")))
+            self.app.undo_cancel(person)
             return self.go("/account?notice=undo")
         if page == "profile":
             phones = {k: self.fields.get(k, "") for k in ("phone", "emergency_phone")}
@@ -585,14 +593,42 @@ class Request:
             store.log(who, f"downloaded {page.split('.')[0]}")
             return self.export(page)
         if page == "settings" and not post:
-            return self.settings(csrf, said)
+            return self.settings(admin, csrf, said)
         if page == "admins" and post:
             name, email = self.text("name", "name"), self.email()
             ask = self.confirmed(admin, csrf, f"Make {name} ({email}) an admin")
             if ask:
                 return ask
             store.log(who, f"made an admin setup link for {name}")
-            return self.settings(csrf, "", f"{self.app.base}/club/setup/{store.new_token('admin', email, name)}")
+            return self.settings(admin, csrf, "", f"{self.app.base}/club/setup/{store.new_token('admin', email, name)}")
+        if page == "remove-admin" and post:
+            other = store.admin(self.fields.get("admin", ""))
+            if not other or other["id"] == admin["id"]:
+                raise CheckoutError(409, "You can't remove that admin.")
+            ask = self.confirmed(admin, csrf, f"Remove {other['name']} ({other['email']}) as an admin")
+            if ask:
+                return ask
+            store.delete_admin(other["id"])
+            store.log(who, f"removed {other['name']} as an admin")
+            self.app._later(self.app.mail, CONTACT, "An admin was removed", f"{who} removed {other['name']} from the club dashboard.")
+            return self.go("/club/settings?notice=admin-removed")
+        if page == "password" and post:
+            ask = self.confirmed(admin, csrf, "Change your password")
+            if ask:
+                return ask
+            store.log(who, "started a password change")
+            return self.go(f"/club/setup/{store.new_token('admin', admin['email'], admin['name'])}")
+        if page == "test-email" and post:
+            if not store.allow("test-email", 5, 3600):
+                raise CheckoutError(429, "Please wait an hour before sending another test.")
+            try:
+                sent = self.app.mail(admin["email"], "Your club email works", f"Hi {who.split()[0]},\n\nThis is a test. If you can read it, sign-in links, receipts and reminders can go out.\n\n{self.app.base}/club")
+            except Exception as error:
+                LOG.warning("Membership test email failed (%s).", type(error).__name__)
+                sent = False
+            if not sent:
+                raise CheckoutError(503, "The test email didn't send. Check the club's email address and app password.")
+            return self.go("/club/settings?notice=test-email")
         if page == "backup" and post:
             passphrase = self.fields.get("passphrase", "")
             if self.fields.get("ticket") and len(passphrase) < 16:
@@ -617,9 +653,9 @@ class Request:
             return self.go("/club/sign-in")
         raise CheckoutError(404, "That page doesn't exist.")
 
-    def settings(self, csrf, said, link=""):
+    def settings(self, admin, csrf, said, link=""):
         store = self.store
-        return self.send(pages.settings(store.rows("SELECT name,email FROM admins ORDER BY name"), store.rows("SELECT * FROM audit ORDER BY rowid DESC LIMIT 50"), store.setting("links") == "off", csrf, said, link, self.app.backup_note()))
+        return self.send(pages.settings(admin["id"], store.rows("SELECT id,name,email FROM admins ORDER BY name"), store.rows("SELECT * FROM audit ORDER BY rowid DESC LIMIT 50"), store.setting("links") == "off", csrf, said, link, self.app.backup_note()))
 
     def club_person(self, pid, action, admin, csrf, said):
         store, billing, who = self.store, self.billing, admin["name"]
@@ -642,14 +678,14 @@ class Request:
             billing.pause(person, until)
             store.log(who, f"paused {person['name']} until {pages.day(until, True)}")
             return self.go(back + "paused")
-        simple = {"resume": (billing.resume, "resumed payments for", "resumed"), "undo": (billing.undo_cancel, "undid the cancellation for", "undone"),
+        simple = {"resume": (billing.resume, "resumed payments for", "resumed"), "undo": (self.app.undo_cancel, "undid the cancellation for", "undone"),
                   "waive": (billing.waive, "waived a payment for", "waived"), "cancel": (billing.cancel, "canceled the membership of", "stopped")}
         if action in simple:
             work, words, done = simple[action]
             work(person)
             store.log(who, f"{words} {person['name']}")
             if action == "cancel":
-                self.app.announce(pid)
+                self.app._later(self.app.announce, pid)
             return self.go(back + done)
         if action == "refund":
             payment = next((p for p in store.payments(pid) if p["id"] == self.fields.get("payment")), None)
@@ -665,8 +701,10 @@ class Request:
             ask = self.confirmed(admin, csrf, f"Permanently delete {person['name']}'s details")
             if ask:
                 return ask
-            billing.end_now(person)
-            store.delete_person(pid)
+            with billing.paying:
+                billing.close_pages(store.rows("SELECT * FROM links WHERE email=? AND state!='used'", person["email"]))
+                billing.end_now(person)
+                store.delete_person(pid)
             store.log(who, "deleted a person's details")
             return self.go("/club?notice=deleted")
         raise CheckoutError(404, "That page doesn't exist.")
@@ -707,6 +745,7 @@ class Request:
             raise CheckoutError(404, "This setup link was already used.")
         store.save_admin(found["data"], found["subject"], password)
         store.log(found["data"], "set up their admin login")
+        self.app._later(self.app.mail, CONTACT, "A club admin login was set up", f"{found['data']} ({found['subject']}) set up or changed their login for the club dashboard. If you didn't expect this, open Settings and choose Sign everyone out.\n\n{self.app.base}/club/settings")
         return self.go("/club/sign-in")
 
     def people(self):

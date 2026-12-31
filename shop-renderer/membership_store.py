@@ -136,6 +136,12 @@ class Store:
                 db.execute("INSERT OR REPLACE INTO payments VALUES (?,?,?,?,?,?,?,?)",
                            (p["id"], pid, p["kind"], p["amount"], p["refunded"], p["status"], p["at"], p["receipt"]))
 
+    def change_email(self, person, email):
+        """Their unused links follow, so an invite sent to the old address still reaches this account."""
+        with self.tx() as db:
+            db.execute("UPDATE people SET email=? WHERE id=?", (email, person["id"]))
+            db.execute("UPDATE links SET email=? WHERE email=? AND state='open'", (email, person["email"]))
+
     def delete_person(self, pid):
         with self.tx() as db:
             person = db.execute("SELECT email FROM people WHERE id=?", (pid,)).fetchone()
@@ -232,6 +238,13 @@ class Store:
             db.execute("DELETE FROM sessions WHERE role='admin' AND subject=?", (aid,))
         return aid
 
+    def delete_admin(self, aid):
+        """Also ends their sign-ins and every unused setup link, in case they made one for themselves."""
+        with self.tx() as db:
+            db.execute("DELETE FROM sessions WHERE role='admin' AND subject=?", (aid,))
+            db.execute("DELETE FROM tokens WHERE purpose='admin' OR (purpose='code' AND subject LIKE ?)", ("%" + aid + "%",))
+            db.execute("DELETE FROM admins WHERE id=?", (aid,))
+
     def admin(self, value, field="id"):
         return self.row(f"SELECT * FROM admins WHERE {'email' if field == 'email' else 'id'}=?", value)
 
@@ -249,7 +262,10 @@ class Store:
     def use_code(self, subject, ticket, code):
         code = "".join(c for c in code if c in "0123456789")
         found = self.peek_token("code", ticket)
-        if not found or found["subject"] != subject or not self.allow("code:" + ticket, 5, 3600):
+        if not found or found["subject"] != subject:
+            return False
+        if not self.allow("code:" + ticket, 5, 3600):
+            self.use_token("code", ticket)  # Too many guesses, so the code stops working.
             return False
         return hmac.compare_digest(found["data"], self._code_hash(ticket, code)) and self.use_token("code", ticket) is not None
 
