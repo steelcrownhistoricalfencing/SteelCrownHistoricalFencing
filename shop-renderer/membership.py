@@ -11,6 +11,7 @@ import csv
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -53,6 +54,8 @@ NOTICES = {"card": "Your card is up to date.", "card-due": "Your card is saved. 
 DUMMY = hash_password("not a real password")
 # Pages worth returning to after signing in, such as one linked from an email.
 RETURN = re.compile(r"/club/(person/[0-9a-f]{16}|albums|settings)")
+# One photo at a time, because opening a big one takes a lot of memory.
+PHOTOS = threading.Lock()
 
 
 class Membership:
@@ -200,8 +203,22 @@ class Membership:
             self._ticker = threading.Thread(target=loop, daemon=True, name="memberships")
             self._ticker.start()
 
+    def first_admin(self):
+        """With no admins yet, emails a setup link to MEMBERSHIP_FIRST_ADMIN ("EMAIL NAME"), so it never has to be copied from a server log."""
+        email, _, name = self.env.get("MEMBERSHIP_FIRST_ADMIN", "").partition(" ")
+        if (not (EMAIL.fullmatch(email) and name.strip() and self.mail_on()) or self.store.row("SELECT 1 FROM admins")
+                or self.store.row("SELECT 1 FROM tokens WHERE purpose='admin' AND expires>?", self.store.now())):
+            return
+        token = self.store.new_token("admin", email.lower(), name.strip())
+        try:
+            self.mail(email, "Set up your club dashboard login", f"Hi {name.split()[0]},\n\nChoose a password for the Steel Crown dashboard here. This link works once, for 24 hours.\n\n{self.base}/club/setup/{token}")
+        except Exception:
+            self.store.use_token("admin", token)
+            raise
+
     def tick(self):
         now = self.store.now()
+        self._safely(self.first_admin)
         for p in self.store.rows("SELECT id FROM people WHERE customer IS NOT NULL"):
             self._safely(self.refresh, p["id"])
         for link in self.store.rows("SELECT * FROM links WHERE state='used' AND person IS NOT NULL AND sent>?", now - 30 * 86400):
@@ -307,6 +324,8 @@ class Request:
             raise CheckoutError(403, "Please open the page again and retry.")
         length, kind = int(self.environ.get("CONTENT_LENGTH") or 0), self.environ.get("CONTENT_TYPE", "")
         upload = self.path == "/account/photo"
+        if upload and not self.store.session("member", self.get_cookie("member")):
+            raise CheckoutError(403, "Please sign in first.")  # Before reading a big file from a stranger.
         if not 0 <= length <= (PHOTO_BYTES + 4096 if upload else 16384):
             raise CheckoutError(413, "That photo is too big. Choose one under 8 MB." if upload else "That was too long.")
         raw = self.environ["wsgi.input"].read(length)
@@ -322,6 +341,20 @@ class Request:
                     self.fields[name] = (part.get_payload(decode=True) or b"").decode()
         else:
             self.fields = {k: v[0].strip() for k, v in parse_qs(raw.decode(), max_num_fields=500 if self.path.startswith("/club/albums") else 20, keep_blank_values=True).items()}
+
+    def visitor(self):
+        """The visitor's address as Render's front door reports it, or "" elsewhere. Only used to limit tries, and only kept as a hash."""
+        try:
+            ip = ipaddress.ip_address(self.environ.get("HTTP_CF_CONNECTING_IP", ""))
+        except ValueError:
+            return ""
+        return str(ip if ip.version == 4 else ipaddress.ip_network((ip, 64), strict=False))
+
+    def may_try(self, area, email, seconds, *, visitor, everyone, here, anywhere):
+        """Limits sign-in tries per visitor first, so one stranger can't use up everyone's or block one person's."""
+        ip, allow = self.visitor(), self.store.allow
+        return ((not ip or allow(f"{area}-ip:{ip}", visitor, seconds)) and allow(f"{area}-all", everyone, seconds)
+                and allow(f"{area}:{email}:{ip}", here, seconds) and allow(f"{area}:{email}", anywhere, seconds))
 
     def signed_in(self, role):
         session = self.store.session(role, self.get_cookie(role))
@@ -438,12 +471,18 @@ class Request:
         if person is None:
             return self.send(pages.message("You haven't paid yet", "Nothing was charged.", f'<p><a class="btn main" href="{self.app.link_url(link)}">Try again</a></p>'))
         self.app._later(self.app.welcome, person, link)
-        # Only the browser that opened the personal link is signed in, and only once.
-        if hmac.compare_digest(self.get_cookie("pay").encode(), self.pay_proof(link).encode()) and self.store.once("signed-in:" + link["id"]):
+        pending = any(p["status"] == "pending" for p in self.store.payments(person["id"]))
+        said = "processing" if pending else "welcome" if link["kind"] == "join" else "drop-in"
+        already = self.signed_in("member")[0]
+        # Only the browser that opened the personal link is signed in, only once, and only to the account that link made.
+        # Someone else may have been asked to pay, so a link never opens an account that already existed.
+        new = person["created"] >= link["sent"] and not self.store.row("SELECT 1 FROM links WHERE person=? AND state='used' AND id!=?", person["id"], link["id"])
+        if not (already and already["id"] == person["id"]):
+            if not (new and hmac.compare_digest(self.get_cookie("pay").encode(), self.pay_proof(link).encode()) and self.store.once("signed-in:" + link["id"])):
+                return self.send(pages.message("Thank you", NOTICES[said], '<p><a class="btn main" href="/account/sign-in">Sign in to your account</a></p>'))
             self.set_cookie("member", self.store.start_session("member", person["id"]), 30 * 86400)
             self.set_cookie("pay", "", 0)
-        pending = any(p["status"] == "pending" for p in self.store.payments(person["id"]))
-        return self.go("/account?notice=" + ("processing" if pending else "welcome" if link["kind"] == "join" else "drop-in"))
+        return self.go("/account?notice=" + said)
 
     # Member account
     def account(self, page="", token="", *extra):
@@ -638,7 +677,7 @@ class Request:
                 return self.send(pages.sign_in_code(email, ticket, "That code didn't match. Check the newest email."), 403)
             return self.send(pages.sign_in("That code has expired. Please ask for a new one."), 403)
         ticket = secrets.token_urlsafe(32)  # Looks the same when there are too many requests or no account.
-        if store.allow("signin-all", 200, 3600) and store.allow("signin:" + email, 4, 3600):
+        if self.may_try("signin", email, 3600, visitor=40, everyone=200, here=4, anywhere=8):
             ticket, code = store.new_code("member:" + email, TOKEN_SECONDS["signin"])
             def work():
                 person = store.person_by("email", email)
@@ -658,10 +697,10 @@ class Request:
     def photo(data):
         """Re-encoded, so hidden location data and anything that isn't a picture is dropped."""
         try:
-            with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+            with PHOTOS, Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
                 if not 0 < image.width * image.height <= 50_000_000:
                     raise ValueError
-                if image.format == "JPEG":
+                if image.format == "JPEG" and not image.info.get("progressive"):
                     image.draft("RGB", (800, 800))  # Shrinks while reading, so big photos stay cheap.
                 elif image.width * image.height > 16_000_000:
                     raise ValueError
@@ -679,7 +718,7 @@ class Request:
             raise CheckoutError(404, "That page doesn't exist.")
         if page == "sign-in":
             return self.club_sign_in()
-        if page == "setup":
+        if page == "setup" and not action:
             return self.club_setup(item)
         admin, csrf = self.signed_in("admin")
         if not admin:
@@ -900,7 +939,7 @@ class Request:
             back = self.get_cookie("next")
             self.set_cookie("next", "", 0)
             return self.go(back if RETURN.fullmatch(back) else "/club")
-        if not (store.allow("club-all", 60, 900) and store.allow("club:" + email, 8, 900)):
+        if not self.may_try("club", email, 900, visitor=20, everyone=60, here=8, anywhere=24):
             return self.send(pages.admin_sign_in("Too many tries. Wait 15 minutes."), 429)
         admin = store.admin(email, "email")
         right = check_password(self.fields.get("password", "")[:200], admin["password"] if admin else DUMMY)

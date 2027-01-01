@@ -91,7 +91,7 @@ def tag(status, label=None):
 
 def button(action, label, csrf, css="", **fields):
     hidden = "".join(f'<input type="hidden" name="{k}" value="{esc(v)}">' for k, v in fields.items())
-    return f'<form method="post" action="{action}"><input type="hidden" name="csrf" value="{esc(csrf)}">{hidden}<button class="{css}">{label}</button></form>'
+    return f'<form method="post" action="{esc(action)}"><input type="hidden" name="csrf" value="{esc(csrf)}">{hidden}<button class="{css}">{label}</button></form>'
 
 
 def field(name, label, value="", kind="text", extra="required maxlength=100"):
@@ -118,7 +118,7 @@ def notice(text):
 
 # Emails ----------------------------------------------------------------------
 EMAIL_BUTTONS = (("/account/sign-in/", "Sign in"), ("/account/email/", "Confirm my email"), ("/account", "Open my account"), ("/join/", "Join Steel Crown"),
-                 ("/drop-in/", "Pay $20"), ("/Waiver/", "Open the waiver"), ("/club", "Open the dashboard"))
+                 ("/drop-in/", "Pay $20"), ("/Waiver/", "Open the waiver"), ("/club/setup/", "Set up my login"), ("/club", "Open the dashboard"))
 
 
 def email(title, text):
@@ -159,14 +159,14 @@ def join(link, action, now):
         due += " Shorter months use their last day."
     return page("Join Steel Crown", (
         f'<section class="hero"><div class="gap"><h1>Ready to join us, {esc(link["name"].split()[0])}?</h1><p style="font-size:18px">Thanks for training with us. This invite is just for you.</p><p class="soft">It takes about a minute, and you can cancel anytime.</p></div><img src="{LOGO}" alt="Steel Crown Historical Fencing logo"></section>'
-        f'<div class="two"><form class="panel gap" method="post" action="{action}"><h2>Membership</h2><span class="fig">$60 a month</span><p class="soft">Every class, every week.</p>'
+        f'<div class="two"><form class="panel gap" method="post" action="{esc(action)}"><h2>Membership</h2><span class="fig">$60 a month</span><p class="soft">Every class, every week.</p>'
         f'{field("name", "Name", link["name"], extra="required maxlength=100 autocomplete=name")}{field("email", "Email", link["email"], "email", "readonly")}<p>{due}</p><button class="main">Continue to payment</button><p class="soft sm">Your card details go straight to Stripe.</p></form>'
         f'<section class="panel gap"><h2>Good to know</h2><p>If you cancel, you can keep training until the month you paid for ends.</p><p class="soft">Payments aren\'t refunded for a month that has already started. If something comes up, talk to us.</p><p class="soft">We keep your name, contact details and payment history to run your membership. Only the club\'s admins can see them, and we\'ll delete them if you ask.</p><p class="soft">Your invite stays open until {day(link["expires"])}.</p></section></div>'))
 
 
 def drop_in(link, action):
     return page("Pay for your class", (
-        f'<h1>Hi {esc(link["name"].split()[0])}, pay for your class</h1><form class="panel gap" method="post" action="{action}"><span class="fig">$20</span><p>One drop-in class. Nothing renews.</p>'
+        f'<h1>Hi {esc(link["name"].split()[0])}, pay for your class</h1><form class="panel gap" method="post" action="{esc(action)}"><span class="fig">$20</span><p>One drop-in class. Nothing renews.</p>'
         f'<input type="hidden" name="name" value="{esc(link["name"])}"><button class="main">Pay $20</button><p class="soft sm">You\'ll also get a free account that keeps track of your drop-ins. This link works until {day(link["expires"])}.</p></form>'), narrow=True)
 
 
@@ -184,7 +184,7 @@ def sign_in(error=""):
 
 def confirm(title, text, action, label):
     """A button, because email scanners open links by themselves."""
-    return page(title, f'<h1>{title}</h1><form class="panel gap" method="post" action="{action}"><p>{esc(text)}</p><button class="main">{label}</button></form>', narrow=True)
+    return page(title, f'<h1>{title}</h1><form class="panel gap" method="post" action="{esc(action)}"><p>{esc(text)}</p><button class="main">{label}</button></form>', narrow=True)
 
 
 def payment_lines(payments, *, manage=None):
@@ -326,7 +326,7 @@ def confirm_action(what, email, action, fields, ticket, csrf, error="", passphra
 
 def admin_setup(name, email, action, error=""):
     return page("Set up your login", (f'<div><h1>Set up your login</h1><p class="soft" style="margin-top:8px">{esc(name)}, {esc(email)}</p></div>{warn(error)}'
-        f'<form class="panel gap" method="post" action="{action}"><h2>Choose a password</h2>'
+        f'<form class="panel gap" method="post" action="{esc(action)}"><h2>Choose a password</h2>'
         + field("password", "At least 12 characters. A few random words work well.", kind="password", extra="required minlength=12 maxlength=200 autocomplete=new-password")
         + '<p class="soft sm">When you sign in, we\'ll also email you a one-time code.</p><button class="main">Finish</button></form>'), narrow=True)
 

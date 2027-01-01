@@ -77,15 +77,18 @@ class MembershipTests(unittest.TestCase):
 
     def buy(self, kind="join", **who):
         """(signed-in browser, person)"""
-        first = who.pop("first", None)
+        first, email = who.pop("first", None), who.get("email", "fencer@example.com")
+        known = self.store.person_by("email", email)
         name = who.get("name", "Example Fencer")
         b = Browser(self.app)
         self.assertEqual(b(self.invite(kind, first=first, **who), {"name": name}), 303, b.html)
         sid = b.to.rsplit("/", 1)[1]
         self.fake.complete(sid)
-        self.assertEqual(b("/done?session=" + sid), 303, b.html)
-        b(b.to)
-        return b, self.store.person_by("email", who.get("email", "fencer@example.com"))
+        self.assertEqual(b("/done?session=" + sid), 200 if known else 303, b.html)
+        if known:  # Paying never opens an account that already existed.
+            self.back(b, known)
+        b(b.to or "/account")
+        return b, self.store.person_by("email", email)
 
     def sub(self, person):
         return self.store.person(person["id"])["subscription"]
@@ -238,6 +241,53 @@ class MembershipTests(unittest.TestCase):
         self.assertEqual(stranger("/done?session=cs_test_" + "a" * 20), 404)
         copy = Browser(self.app); copy.jar = {k: v for k, v in b.jar.items() if "pay" in k}
         copy("/done?session=" + sid); self.assertEqual(copy("/account"), 303)
+
+    def test_a_forwarded_link_never_opens_an_older_account(self):
+        owner, p = self.buy("drop-in")
+        def pay(b):
+            b(self.invite("drop-in"), {"name": "Friend"}); sid = b.to.rsplit("/", 1)[1]; self.fake.complete(sid)
+            return b("/done?session=" + sid)
+        friend = Browser(self.app)
+        self.assertEqual(pay(friend), 200); self.assertIn("You&#x27;re paid", friend.html); self.assertNotIn("Example", friend.html)
+        self.assertEqual((friend("/account"), friend.to), (303, "/account/sign-in"))
+        self.assertEqual(pay(owner), 303); self.assertEqual(owner(owner.to), 200); self.assertIn("3 drop-ins", owner.html)
+        # Two links sent before the account existed: only the first one used opens it.
+        links = [self.app.link_url(self.store.new_link(k, "New Person", "new@example.com")) for k in ("drop-in", "join")]
+        for link, done in zip(links, (303, 200)):
+            b = Browser(self.app); b(link, {"name": "New Person"}); sid = b.to.rsplit("/", 1)[1]; self.fake.complete(sid)
+            self.assertEqual(b("/done?session=" + sid), done, b.html)
+
+    def test_one_stranger_cannot_block_sign_in(self):
+        self.buy(); self.admin(); b = Browser(self.app)
+        def member(ip, email="fencer@example.com"):
+            self.sent.clear(); b("/account/sign-in", {"email": email}, headers={"HTTP_CF_CONNECTING_IP": ip}); return bool(self.sent)
+        self.assertEqual([member("198.51.100.1") for _ in range(5)], [True] * 4 + [False]); self.assertTrue(member("198.51.100.2"))
+        for i in range(60): member("198.51.100.3", f"x{i}@example.com")
+        self.assertFalse(member("198.51.100.3")); self.assertTrue(member("203.0.113.9"))
+        for i in range(8): b("/account/sign-in", {"email": "fencer@example.com"}, headers={"HTTP_CF_CONNECTING_IP": f"192.0.2.{i}"})
+        self.assertFalse(member("203.0.113.77"), "there is a limit for everyone together too")
+        self.now += 3601
+        def admin(ip, password="wrong"):
+            return b("/club/sign-in", {"email": "admin@example.com", "password": password}, headers={"HTTP_CF_CONNECTING_IP": ip})
+        self.assertEqual([admin(f"2001:db8:0:1::{i}") for i in range(9)], [403] * 8 + [429], "one home network counts once")
+        self.assertEqual(admin("203.0.113.9", "correct horse battery"), 200)
+
+    def test_photos_from_strangers_are_refused_unread(self):
+        class Never(io.BytesIO):
+            def read(self, *a): raise AssertionError("read")
+        out = {}
+        self.app.handle({"PATH_INFO": "/account/photo", "REQUEST_METHOD": "POST", "CONTENT_LENGTH": "8000000", "HTTP_ORIGIN": BASE, "wsgi.input": Never()}, lambda s, h: out.update(s=s))
+        self.assertEqual(out["s"][:3], "403")
+
+    def test_first_admin_gets_an_emailed_setup_link_once(self):
+        self.env["MEMBERSHIP_FIRST_ADMIN"] = "First@example.com First Admin"; self.env["SHOP_MAIL_PASSWORD"] = ""
+        self.app.tick(); self.assertEqual(self.store.rows("SELECT * FROM tokens"), [])
+        self.env["SHOP_MAIL_PASSWORD"] = "x"; self.app.tick(); self.app.tick()
+        self.assertEqual([s[:2] for s in self.sent], [("First@example.com", "[TEST] Set up your club dashboard login")])
+        link = re.search(r"https://\S+", self.sent[0][2])[0]; b = Browser(self.app)
+        self.assertEqual((b(link + "/%22%3E<b>"), b(link), b(link, {"password": "correct horse battery"})), (303, 200, 303))
+        self.sent.clear(); self.now += 2 * 86400; self.app.tick(); self.assertEqual(self.sent, [])
+        self.assertEqual(self.store.admin("first@example.com", "email")["name"], "First Admin")
 
     def test_drop_ins_keep_one_account_and_history(self):
         b, p = self.buy("drop-in")
@@ -444,6 +494,8 @@ class MembershipTests(unittest.TestCase):
         self.assertIsNone(self.store.person(p["id"])); self.assertEqual(len(self.store.rows("SELECT * FROM payments")), 1)
         self.assertEqual(next(iter(self.fake.db["subs"].values()))["status"], "canceled")
         self.assertNotIn(b"fencer@example.com", Path(self.dir, "members.sqlite3").read_bytes())
+        said = [r["action"] for r in self.store.rows("SELECT action FROM audit")]
+        self.assertIn("refunded a payment for a deleted person", said); self.assertNotIn("Example Fencer", " ".join(said))
 
     def test_second_admin_and_lockdown(self):
         member, _ = self.buy(); b = self.admin(); b("/club/settings")

@@ -154,10 +154,11 @@ class Store:
 
     def delete_person(self, pid):
         with self.tx() as db:
-            person = db.execute("SELECT email FROM people WHERE id=?", (pid,)).fetchone()
+            person = db.execute("SELECT name, email FROM people WHERE id=?", (pid,)).fetchone()
             db.execute("DELETE FROM sessions WHERE role='member' AND subject=?", (pid,))
             db.execute("DELETE FROM tokens WHERE subject=?", (pid,))
             db.execute("DELETE FROM links WHERE person=? OR email=?", (pid, person["email"]))
+            db.execute("UPDATE audit SET action=trim(replace(action||' ', ' '||?||' ', ' a deleted person '))", (person["name"],))
             db.execute("DELETE FROM people WHERE id=?", (pid,))
 
     # Coaching notes ------------------------------------------------------
