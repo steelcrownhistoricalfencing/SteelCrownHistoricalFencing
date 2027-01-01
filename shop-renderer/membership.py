@@ -25,7 +25,7 @@ from PIL import Image, ImageOps
 import stripe as stripe_sdk
 
 from checkout import CheckoutError
-from membership_billing import CURRENT, Billing, is_live, stripe_key, webhook_secret
+from membership_billing import CURRENT, Billing, is_live, month_start, stripe_key, webhook_secret
 import membership_albums as google
 import membership_pages as pages
 import membership_ratings as hema
@@ -39,7 +39,8 @@ WEBHOOK = "/api/membership/webhook"
 ROUTES = re.compile(r"/(join|drop-in|done|account|club)(/.*)?")
 PHONE = re.compile(r"[0-9+().\- x]{0,30}")
 PHOTO_BYTES = 8 * 1024 * 1024
-NOTICES = {"card": "Your card is up to date.", "card-due": "Your card is saved. Now tap Try payment again.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "album": "The album is added.", "album-plain": "The album is added, but Google didn't give us a preview picture.", "album-removed": "The album is off their account. It's still in your album list.",
+NOTICES = {"set-up": "You're all set. Thank you for moving over!", "since": "Their start date is saved.", "invited": "The invites are on their way. If one doesn't send, it's listed under Recent changes in Settings.",
+           "card": "Your card is up to date.", "card-due": "Your card is saved. Now tap Try payment again.", "saved": "Saved.", "photo": "Your photo is saved.", "photo-removed": "Your photo is removed.", "album": "The album is added.", "album-plain": "The album is added, but Google didn't give us a preview picture.", "album-removed": "The album is off their account. It's still in your album list.",
            "album-saved": "Saved. Everyone you ticked can see the album.", "album-deleted": "The album is off everyone's account. It's still in your Google Photos.",
            "coaching-shared": "Saved. They can see this note on their account.", "coaching-private": "Saved. Only admins can see this note.", "coaching-deleted": "The note is deleted.",
            "their-ratings": "Their HEMA Ratings are linked. Check that the name matches.", "their-ratings-removed": "Their HEMA Ratings are removed.", "ratings": "Your HEMA Ratings are linked.", "ratings-removed": "Your HEMA Ratings are removed.",
@@ -138,7 +139,10 @@ class Membership:
 
     def send_link(self, link):
         first, until = link["name"].split()[0], pages.day(link["expires"])
-        if link["kind"] == "join":
+        if link["on_first"]:
+            subject, text = "Set up your Steel Crown membership", (f"Hi {first},\n\nWe're moving membership payments from Spond to our own website. You'll still use Spond to sign up for classes.\n\nSetting up takes about a minute. "
+                             f"You'll pay $60 for {pages.local(self.store.now()):%B} now, then $60 on the 1st of each month. You can change your card or cancel anytime from your account.\n\n")
+        elif link["kind"] == "join":
             subject, text = "You're invited to join Steel Crown", f"Hi {first},\n\nIt was great having you in class. If you'd like to keep training with us, you can join here. It takes about a minute.\n\n"
         else:
             subject, text = "Your Steel Crown drop-in class", f"Hi {first},\n\nWe're looking forward to seeing you. You can pay $20 for your class here, before you come or when you arrive.\n\n"
@@ -147,6 +151,11 @@ class Membership:
         except Exception as error:
             LOG.warning("Membership link email failed (%s).", type(error).__name__)
             return False
+
+    def send_links(self, links):
+        for link in links:
+            if not self.send_link(link):
+                self.store.log("Email", f"the invite for {link['name']} didn't send. Use Resend, or copy the link")
 
     def announce(self, pid):
         """Emails that follow from someone's current state. Each goes out once."""
@@ -173,7 +182,9 @@ class Membership:
     def welcome(self, person, link):
         joined = link["kind"] == "join"
         what = "Your membership is set up." if joined else "Your $20 drop-in is paid."
-        self.mail_once("welcome:" + link["id"], person["email"], "Welcome to Steel Crown" if joined else "You're paid for class",
+        if link["on_first"] and person["period_end"]:
+            what += f" Your next payment is $60 on {pages.day(person['period_end'])}."
+        self.mail_once("welcome:" + link["id"], person["email"], "Your membership is set up" if link["on_first"] else "Welcome to Steel Crown" if joined else "You're paid for class",
                        f"Hi {person['name'].split()[0]},\n\n{what} You can see your payments and update your details here:\n{self.base}/account\n\nIf you haven't signed the waiver yet, please do it before you train:\n{SITE}/Waiver/")
         self.mail_once("joined-club:" + link["id"], CONTACT, ("New member: " if joined else "Drop-in paid: ") + person["name"],
                        f"{person['name']} {'joined' if joined else 'paid for a drop-in'}. Check their waiver and Spond.\n\n{self.base}/club/person/{person['id']}")
@@ -334,24 +345,25 @@ class Request:
         if self.environ.get("HTTP_ORIGIN") != self.app.base:
             raise CheckoutError(403, "Please open the page again and retry.")
         length, kind = int(self.environ.get("CONTENT_LENGTH") or 0), self.environ.get("CONTENT_TYPE", "")
-        upload = self.path == "/account/photo"
-        if upload and not self.store.session("member", self.get_cookie("member")):
+        upload = self.path in {"/account/photo", "/club/spond"}
+        role = "admin" if self.path.startswith("/club") else "member"
+        if upload and not self.store.session(role, self.get_cookie(role)):
             raise CheckoutError(403, "Please sign in first.")  # Before reading a big file from a stranger.
         if not 0 <= length <= (PHOTO_BYTES + 4096 if upload else 16384):
-            raise CheckoutError(413, "That photo is too big. Choose one under 8 MB." if upload else "That was too long.")
+            raise CheckoutError(413, "That file is too big. Choose one under 8 MB." if upload else "That was too long.")
         raw = self.environ["wsgi.input"].read(length)
         if upload:
             if not kind.startswith("multipart/form-data"):
-                raise CheckoutError(400, "Choose a photo first.")
+                raise CheckoutError(400, "Choose a file first.")
             form = BytesParser().parsebytes(b"Content-Type: " + kind.encode("latin-1") + b"\r\n\r\n" + raw)
             for part in form.get_payload() if form.is_multipart() else []:
                 name = part.get_param("name", header="content-disposition")
-                if name == "photo":
+                if name in {"photo", "file"}:
                     self.files[name] = part.get_payload(decode=True) or b""
                 elif name:
                     self.fields[name] = (part.get_payload(decode=True) or b"").decode()
         else:
-            self.fields = {k: v[0].strip() for k, v in parse_qs(raw.decode(), max_num_fields=500 if self.path.startswith("/club/albums") else 20, keep_blank_values=True).items()}
+            self.fields = {k: v[0].strip() for k, v in parse_qs(raw.decode(), max_num_fields=500 if self.path.startswith(("/club/albums", "/club/spond")) else 20, keep_blank_values=True).items()}
 
     def visitor(self):
         """The visitor's address as Render's front door reports it, or "" elsewhere. Only used to limit tries, and only kept as a hash."""
@@ -426,13 +438,22 @@ class Request:
             raise CheckoutError(400, f"Choose a date from tomorrow up to {longest} days from now.")
         return int(datetime.combine(chosen, clock_time(12), pages.CLUB_TIME).timestamp())
 
+    def past_day(self, text):
+        try:
+            stamp = int(datetime.combine(datetime.strptime(text, "%Y-%m-%d").date(), clock_time(12), pages.CLUB_TIME).timestamp())
+        except (TypeError, ValueError):
+            raise CheckoutError(400, "Please choose a date.") from None
+        if not datetime(2000, 1, 1, tzinfo=pages.CLUB_TIME).timestamp() <= stamp <= self.store.now() + 86400:
+            raise CheckoutError(400, "That date can't be right. Choose one that isn't in the future.")
+        return stamp
+
     def back(self, code):
         """Where Go back leads after an error: the page the person was on, if there is one."""
         area, page, item, *_ = self.path.strip("/").split("/") + ["", ""]
         if area in {"join", "drop-in"}:
             target = self.path if code != 409 else "/account"
         elif area == "club":
-            target = f"/club/{page}/{item}" if page in {"person", "new"} else "/club/albums" if page == "albums" else "/club/settings" if page in {"admins", "remove-admin", "password", "test-email", "backup", "links", "lockdown"} else "/club"
+            target = f"/club/{page}/{item}" if page in {"person", "new"} else f"/club/{page}" if page in {"albums", "spond"} else "/club/settings" if page in {"admins", "remove-admin", "password", "test-email", "backup", "links", "lockdown"} else "/club"
         else:
             target = "/account/sign-in" if page == "sign-in" else "/account/profile" if page in {"profile", "photo", "ratings", "email"} else "/account"
         return ("/club" if area == "club" else "/account") if self.method == "GET" and target == self.path else target
@@ -483,7 +504,7 @@ class Request:
             return self.send(pages.message("You haven't paid yet", "Nothing was charged.", f'<p><a class="btn main" href="{self.app.link_url(link)}">Try again</a></p>'))
         self.app._later(self.app.welcome, person, link)
         pending = any(p["status"] == "pending" for p in self.store.payments(person["id"]))
-        said = "processing" if pending else "welcome" if link["kind"] == "join" else "drop-in"
+        said = "processing" if pending else "set-up" if link["on_first"] else "welcome" if link["kind"] == "join" else "drop-in"
         already = self.signed_in("member")[0]
         # Only the browser that opened the personal link is signed in, only once, and only to the account that link made.
         # Someone else may have been asked to pay, so a link never opens an account that already existed.
@@ -528,13 +549,14 @@ class Request:
             raise CheckoutError(404, "That page doesn't exist.")
         if not post:
             if not page:
-                link = next((l for l in store.waiting() if l["kind"] == "drop-in" and l["email"].lower() == person["email"].lower()), None)
+                mine = {} if store.setting("links") == "off" else {l["kind"]: l for l in reversed(store.waiting()) if l["email"].lower() == person["email"].lower()}
+                link, invite = mine.get("drop-in"), mine.get("join")
                 said = self.query.get("notice")
                 if said == "card":
                     billing.sync(pid)
                     person = store.person(pid)
                     said = "card-due" if person["status"] == "past_due" else said
-                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(said, ""), self.app.link_url(link) if link and store.setting("links") != "off" else "", store.now(), self.app.ratings_on(), store.coaching(pid), store.albums(pid)))
+                return self.send(pages.account(person, store.payments(pid), csrf, NOTICES.get(said, ""), self.app.link_url(link) if link else "", store.now(), self.app.ratings_on(), store.coaching(pid), store.albums(pid), store.classes(pid), (invite, self.app.link_url(invite)) if invite else None))
             if page == "profile":
                 return self.send(pages.profile(person, csrf, NOTICES.get(self.query.get("notice"), ""), self.app.ratings_on()))
             if page == "cancel" and person["status"] in {"active", "past_due", "paused"}:
@@ -759,7 +781,7 @@ class Request:
             if known and known["status"] in CURRENT:
                 raise CheckoutError(409, f"{known['name']} already has a membership.")
             first = self.date("first_payment", 28) if item == "join" and self.fields.get("first_payment") else None
-            link = store.new_link(item, self.text("name", "name"), email, first)
+            link = store.new_link(item, self.text("name", "name"), email, first, item == "join" and not first and self.fields.get("pays") == "first")
             store.log(who, f"made a {'membership invite' if item == 'join' else 'drop-in link'} for {link['name']}")
             self.app.send_link(link)
             return self.go(f"/club/link/{link['id']}" + ("?sent=1" if self.app.mail_on() else ""))
@@ -779,6 +801,8 @@ class Request:
                     store.run("UPDATE links SET state='canceled' WHERE id=? AND state='open'", item)
                 store.log(who, f"canceled a link for {link['name']}")
                 return self.go("/club?notice=link-canceled")
+        if page == "spond" and not action:
+            return self.club_spond(item, who, csrf, said)
         if page == "albums":
             return self.club_albums(item, action, admin, csrf, said)
         if page == "person":
@@ -851,6 +875,51 @@ class Request:
         store = self.store
         return self.send(pages.settings(admin["id"], store.rows("SELECT id,name,email FROM admins ORDER BY name"), store.rows("SELECT * FROM audit ORDER BY rowid DESC LIMIT 50"), store.setting("links") == "off", csrf, said, link, self.app.backup_note()))
 
+    def club_spond(self, item, who, csrf, said):
+        """Brings in a tidied JSON file of Spond's downloads (format in README.md), then invites the people in it."""
+        store = self.store
+        if self.method == "GET" and not item:
+            return self.send(pages.spond([p for p in self.people() if p["status"] == "none"], {l["email"].lower(): l for l in store.waiting() if l["kind"] == "join"}, csrf, said, store.now()))
+        if self.method == "POST" and not item:
+            people = self.spond_file(self.files.get("file", b""))
+            store.bring_in(people)
+            store.log(who, f"brought in Spond history for {len(people)} people")
+            return self.send(pages.spond([p for p in self.people() if p["status"] == "none"], {l["email"].lower(): l for l in store.waiting() if l["kind"] == "join"}, csrf,
+                                         f"Done: {len(people)} people, {sum(len(p['classes']) for p in people):,} classes and {sum(len(p['payments']) for p in people):,} payments.", store.now()))
+        if self.method == "POST" and item == "invite":
+            if store.setting("links") == "off":
+                raise CheckoutError(409, "Links are paused. Turn them back on in Settings.")
+            picked = [p for p in self.people() if self.fields.get("p_" + p["id"]) == "1" and p["status"] == "none"]
+            if not picked:
+                raise CheckoutError(400, "Tick at least one person first.")
+            links = [store.new_link("join", p["name"], p["email"], None, True) for p in picked]
+            store.log(who, f"made membership invites for {len(links)} people")
+            self.app._later(self.app.send_links, links)
+            return self.go("/club?notice=invited")
+        raise CheckoutError(404, "That page doesn't exist.")
+
+    def spond_file(self, raw):
+        """Everything is checked before anything is saved."""
+        try:
+            people, seen = [], set()
+            for p in json.loads(raw.decode("utf-8-sig"))["people"]:
+                name, email, phone = (str(p.get(k) or "").strip() for k in ("name", "email", "phone"))
+                email = email.lower()
+                if not (0 < len(name) <= 100 and EMAIL.fullmatch(email) and len(email) <= 254 and email not in seen):
+                    raise CheckoutError(400, f"Check the name and email for {name[:100] or 'the person with no name'}. Nothing was saved.")
+                seen.add(email)
+                classes = [(self.past_day(d), str(title).strip()[:100] or "Class") for d, title in p.get("classes", [])]
+                payments = [(self.past_day(d), cents, kind) for d, cents, kind in p.get("payments", [])]
+                if any(type(cents) is not int or not 0 < cents <= 1_000_000 or kind not in {"membership", "drop_in"} for _, cents, kind in payments):
+                    raise CheckoutError(400, f"Check the payments for {name}. Nothing was saved.")
+                since = self.past_day(p["since"]) if p.get("since") else min((x[0] for x in classes + payments), default=None)
+                people.append({"name": name, "email": email, "phone": phone if PHONE.fullmatch(phone) else "", "since": since, "classes": classes, "payments": payments})
+            if not 0 < len(people) <= 300:
+                raise ValueError
+            return people
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise CheckoutError(400, "That isn't the tidied Spond file. Nothing was saved.") from None
+
     def club_person(self, pid, action, admin, csrf, said):
         store, billing, who = self.store, self.billing, admin["name"]
         person = store.person(pid)
@@ -861,12 +930,16 @@ class Request:
                 return self.send(person["photo"], content="image/jpeg")
             if action:
                 raise CheckoutError(404, "That page doesn't exist.")
-            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now(), self.app.ratings_on(), store.coaching(pid, shared_only=False), store.albums(pid), store.albums()))
+            return self.send(pages.person(person, store.payments(pid), csrf, said, store.now(), self.app.ratings_on(), store.coaching(pid, shared_only=False), store.albums(pid), store.albums(), store.classes(pid)))
         back = f"/club/person/{pid}?notice="
         if action == "notes":
             notes = self.fields.get("notes", "").replace("\r\n", "\n")[:2000]
             store.update(pid, notes=notes, waiver=int(self.fields.get("waiver") == "1"), spond=int(self.fields.get("spond") == "1"))
             return self.go(back + "saved")
+        if action == "since":
+            store.update(pid, member_since=self.past_day(self.fields.get("since", "")))
+            store.log(who, f"changed the start date for {person['name']}")
+            return self.go(back + "since")
         if action == "album":
             aid, cover = (self.fields["album"], True) if self.fields.get("album") else self.add_album(admin)
             store.put_in_album(aid, [pid])
@@ -1004,5 +1077,5 @@ class Request:
         else:
             writer.writerow(["Date", "Name", "Type", "Status", "Amount", "Refunded"])
             for p in self.store.rows("SELECT payments.*, people.name FROM payments JOIN people ON people.id=person ORDER BY at DESC"):
-                writer.writerow(map(safe, [date(p["at"]), p["name"], "Drop-in" if p["kind"] == "drop_in" else "Membership", p["status"], p["amount"] / 100, p["refunded"] / 100]))
+                writer.writerow(map(safe, [date(p["at"]), p["name"], ("Drop-in" if p["kind"] == "drop_in" else "Membership") + (" (Spond)" if p["id"].startswith("spond_") else ""), p["status"], p["amount"] / 100, p["refunded"] / 100]))
         return self.send("\ufeff" + out.getvalue(), content="text/csv; charset=utf-8", extra=[("Content-Disposition", f'attachment; filename="steel-crown-{page}"')])

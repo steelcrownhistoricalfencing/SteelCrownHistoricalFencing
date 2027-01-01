@@ -4,6 +4,7 @@ Test mode by default. Real payments need every condition in `live_problems`.
 Stripe is the source of truth. `sync` copies a person's current membership and
 payments from Stripe, so a missed or repeated webhook can't leave them wrong.
 """
+from datetime import datetime, timezone
 import re
 import threading
 
@@ -46,6 +47,13 @@ def live_problems(env):
     return [name for name, fine in checks.items() if not fine]
 
 
+def month_start(now, ahead=0):
+    """Midnight on the 1st in Charlotte (1 AM in summer). The same UTC hour all year, because Stripe refuses a billing date later in the day than the start."""
+    d = datetime.fromtimestamp(now - 5 * 3600, timezone.utc)
+    year, month = divmod(d.year * 12 + d.month - 1 + ahead, 12)
+    return int(datetime(year, month + 1, 1, 5, tzinfo=timezone.utc).timestamp())
+
+
 def stripe_key(env):
     """The key for the current mode, or "" when that mode isn't allowed to run."""
     if is_live(env):
@@ -62,7 +70,7 @@ class Billing:
     def __init__(self, env, store, *, client=None):
         self.env, self.store, self._client = env, store, client
         self._prices = self._portal = None
-        self.paying, self.live = threading.Lock(), is_live(env)
+        self.paying, self.starting, self.live = threading.Lock(), threading.Lock(), is_live(env)
         # Test and real records must never share a database.
         mode = "live" if self.live else "test"
         if (store.setting("mode") or store.setting("mode", mode)) != mode:
@@ -152,7 +160,16 @@ class Billing:
         fields = {"customer": customer, "client_reference_id": link["id"], "metadata": {MARKER: link["kind"]}, "branding_settings": BRANDING,
                   "success_url": base + "/done?session={CHECKOUT_SESSION_ID}",
                   "cancel_url": f"{base}/{link['kind']}/{self.store.link_token(link)}", "expires_at": now + CHECKOUT_SECONDS}
-        if link["kind"] == "join":
+        if link["kind"] == "join" and link["on_first"]:
+            # $60 for this month now. `_start_on_first` then sets up the 1st of each month, because Stripe's page can't do both.
+            start, following = month_start(now), month_start(now, 1)
+            what = f"Steel Crown membership, {datetime.fromtimestamp(start, timezone.utc):%B %Y}"
+            fields["metadata"].update(month=str(start), next=str(following))
+            fields.update(mode="payment", line_items=[{"price_data": {"currency": "usd", "unit_amount": MONTHLY, "product_data": {"name": what}}, "quantity": 1}],
+                          allowed_payment_method_types=["card", "link"], integration_identifier="steel_crown_first_kzvtqhwn",
+                          custom_text={"submit": {"message": f"Then $60 on the 1st of each month, starting {datetime.fromtimestamp(following, timezone.utc):%B} 1, until you cancel. We'll save this card for that."}},
+                          payment_intent_data={"description": what, "metadata": {MARKER: "monthly"}, "setup_future_usage": "off_session", "receipt_email": link["email"]})
+        elif link["kind"] == "join":
             data = {"description": "Steel Crown membership", "metadata": {MARKER: "monthly"}}
             # Paid today and on this day every month, unless an admin chose a later first payment.
             if link["first_payment"] and link["first_payment"] > now + 2 * CHECKOUT_SECONDS:
@@ -181,6 +198,8 @@ class Billing:
             raise CheckoutError(404, "We couldn't find that payment.")
         if session["status"] != "complete":
             return None, link
+        if link["on_first"]:
+            self._start_on_first(session, link)
         with self.store.lock:
             person = self.store.person_by("customer", link["customer"]) or self.store.person_by("email", link["email"])
             if person is None:
@@ -190,6 +209,27 @@ class Billing:
             self.store.run("UPDATE links SET state='used', person=? WHERE id=?", person["id"], link["id"])
         self.sync(person["id"])
         return self.store.person(person["id"]), link
+
+    def _start_on_first(self, session, link):
+        """This month is paid, so start the membership from the 1st with the next $60 on the next 1st. Never starts a second one."""
+        with self.starting:
+            if self.store.link(link["id"])["state"] == "used":
+                return
+            sid, customer = session["id"], session["customer"]
+            subs = [plain(s) for s in self.stripe.subscriptions.list({"customer": customer, "status": "all", "limit": 100}).data]
+            if any((s.get("metadata") or {}).get("checkout") == sid for s in subs):
+                return
+            charge = next((c for c in map(plain, self.stripe.charges.list({"customer": customer, "limit": 100}).data)
+                           if c["status"] == "succeeded" and c.get("payment_intent") == session["payment_intent"]), None)
+            if charge is None:
+                raise CheckoutError(503, "Your payment is still being confirmed. Wait a minute, then reload this page. Please don't pay again.")
+            fields = {"customer": customer, "items": [{"price": self.prices()[MONTHLY_KEY]}], "default_payment_method": charge["payment_method"], "off_session": True,
+                      "description": "Steel Crown membership", "metadata": {MARKER: "monthly", "checkout": sid}}
+            following = int(session["metadata"]["next"])
+            on_time = following > self.store.now() + 60
+            if on_time:  # Otherwise the next month has already begun, so it's charged now.
+                fields.update(backdate_start_date=int(session["metadata"]["month"]), billing_cycle_anchor=following, proration_behavior="none")
+            self.stripe.subscriptions.create(fields, {"idempotency_key": f"first-{sid}-{on_time}"})
 
     # Copying Stripe's records ----------------------------------------------
     def sync(self, pid):
@@ -217,7 +257,7 @@ class Billing:
                 changes.update(subscription=sub["id"], status=status, period_end=end, resumes=(pause or {}).get("resumes_at"),
                                retry=(sub.get("latest_invoice") or {}).get("next_payment_attempt") if status == "past_due" else None,
                                card=self.card(sub.get("default_payment_method")) or changes["card"],
-                               member_since=min(s["created"] for s in subs))
+                               member_since=min([s.get("start_date") or s["created"] for s in subs] + [person["member_since"] or sub["created"]]))
         self.store.update(pid, **changes)
 
     @staticmethod
@@ -295,7 +335,7 @@ class Billing:
 
     def refund(self, person, payment):
         found = next((p for p in self.store.payments(person["id"]) if p["id"] == payment), None)
-        if not found or found["status"] != "paid" or found["refunded"]:
+        if not found or found["status"] != "paid" or found["refunded"] or payment.startswith("spond_"):
             raise CheckoutError(409, "That payment can't be refunded.")
         self.stripe.refunds.create({"charge": payment}, {"idempotency_key": "refund-" + payment})
         self.sync(person["id"])

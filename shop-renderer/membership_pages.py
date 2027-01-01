@@ -5,14 +5,15 @@ import re
 from zoneinfo import ZoneInfo
 
 from owner_review import esc
+from membership_billing import month_start
 from membership_ratings import fighter_url
 from storefront import CONTACT, SITE
 
 CLUB_TIME = ZoneInfo("America/New_York")
 LOGO = SITE + "/assets/Logo.png"
 STATUS = {"active": ("Paid", "ok", "✓"), "past_due": ("Payment failed", "warn", "!"), "paused": ("Paused", "calm", "II"),
-          "ending": ("Canceled", "plain", "×"), "ended": ("Former member", "plain", "×"), "drop_in": ("Drop-in", "blue", "1"), "none": ("No payments", "calm", "–")}
-FILTERS = (("all", "All"), ("active", "Paid"), ("past_due", "Failed"), ("paused", "Paused"), ("ending", "Canceled"), ("drop_in", "Drop-in"), ("ended", "Former"), ("todo", "To do"))
+          "ending": ("Canceled", "plain", "×"), "ended": ("Former member", "plain", "×"), "drop_in": ("Drop-in", "blue", "1"), "none": ("Not signed up", "calm", "–")}
+FILTERS = (("all", "All"), ("active", "Paid"), ("past_due", "Failed"), ("paused", "Paused"), ("ending", "Canceled"), ("drop_in", "Drop-in"), ("none", "Not signed up"), ("ended", "Former"), ("todo", "To do"))
 STYLE = """
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}body{color-scheme:dark;--bg:#0c0c0e;--panel:#17171b;--up:#212127;--line:#33333b;--ink:#f1f0f3;--soft:#b3b1ba;margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
 h1,h2,h3,.fig,.pass strong{font-family:"Saira Semi Condensed",Inter,sans-serif;line-height:1.1;margin:0}h1{font-size:clamp(32px,5vw,46px);overflow-wrap:anywhere}h2{font-size:23px}h3{font-size:18px}p{margin:0}a{color:#eda9b5}
@@ -117,7 +118,7 @@ def notice(text):
 
 
 # Emails ----------------------------------------------------------------------
-EMAIL_BUTTONS = (("/account/sign-in/", "Sign in"), ("/account/email/", "Confirm my email"), ("/account", "Open my account"), ("/join/", "Join Steel Crown"),
+EMAIL_BUTTONS = (("/account/sign-in/", "Sign in"), ("/account/email/", "Confirm my email"), ("/account", "Open my account"), ("/join/", "Set up my membership"),
                  ("/drop-in/", "Pay $20"), ("/Waiver/", "Open the waiver"), ("/club/setup/", "Set up my login"), ("/club", "Open the dashboard"))
 
 
@@ -151,14 +152,24 @@ def try_a_class():
         '<p>Already a member? <a href="/account">Sign in to your account</a></p>'))
 
 
-def join(link, action, now):
+def terms(link, now):
+    """What an invite charges, and when."""
+    if link["on_first"]:
+        month, following = (local(month_start(now, ahead) + 43200) for ahead in (0, 1))
+        return f"<strong>$60 today</strong> for {month:%B}, then $60 on the 1st of each month, starting {following:%B} 1."
     later = link["first_payment"]
     start = later or now
     due = f"<strong>Nothing today</strong>, then $60 on the {nth(local(start).day)} of each month, starting {day(start)}." if later else f"<strong>$60 today</strong>, then $60 on the {nth(local(start).day)} of each month."
     if local(start).day > 28:
         due += " Shorter months use their last day."
+    return due
+
+
+def join(link, action, now):
+    due, first = terms(link, now), esc(link["name"].split()[0])
+    hello, text = (f"Hi {first}, let's set up your membership", "We're moving payments from Spond to our own website. This link is just for you.") if link["on_first"] else (f"Ready to join us, {first}?", "Thanks for training with us. This invite is just for you.")
     return page("Join Steel Crown", (
-        f'<section class="hero"><div class="gap"><h1>Ready to join us, {esc(link["name"].split()[0])}?</h1><p style="font-size:18px">Thanks for training with us. This invite is just for you.</p><p class="soft">It takes about a minute, and you can cancel anytime.</p></div><img src="{LOGO}" alt="Steel Crown Historical Fencing logo"></section>'
+        f'<section class="hero"><div class="gap"><h1>{hello}</h1><p style="font-size:18px">{text}</p><p class="soft">It takes about a minute, and you can cancel anytime.</p></div><img src="{LOGO}" alt="Steel Crown Historical Fencing logo"></section>'
         f'<div class="two"><form class="panel gap" method="post" action="{esc(action)}"><h2>Membership</h2><span class="fig">$60 a month</span><p class="soft">Every class, every week.</p>'
         f'{field("name", "Name", link["name"], extra="required maxlength=100 autocomplete=name")}{field("email", "Email", link["email"], "email", "readonly")}<p>{due}</p><button class="main">Continue to payment</button><p class="soft sm">Your card details go straight to Stripe.</p></form>'
         f'<section class="panel gap"><h2>Good to know</h2><p>If you cancel, you can keep training until the month you paid for ends.</p><p class="soft">Payments aren\'t refunded for a month that has already started. If something comes up, talk to us.</p><p class="soft">We keep your name, contact details and payment history to run your membership. Only the club\'s admins can see them, and we\'ll delete them if you ask.</p><p class="soft">Your invite stays open until {day(link["expires"])}.</p></section></div>'))
@@ -187,16 +198,30 @@ def confirm(title, text, action, label):
     return page(title, f'<h1>{title}</h1><form class="panel gap" method="post" action="{esc(action)}"><p>{esc(text)}</p><button class="main">{label}</button></form>', narrow=True)
 
 
-def payment_lines(payments, *, manage=None):
-    """Newest six first, with the rest one tap away."""
+def payment_lines(payments, *, manage=None, on_first=False):
+    """Newest six first, with the rest one tap away. Someone who pays on the 1st pays for that calendar month."""
     rows = []
     for p in payments:
         state = ("Refunded" if p["refunded"] >= p["amount"] else f'{usd(p["amount"])}, {usd(p["refunded"])} refunded' if p["refunded"] else f'{usd(p["amount"])} paid' if p["status"] == "paid"
                  else f'{usd(p["amount"])} processing' if p["status"] == "pending" else "Didn't go through")
         receipt = f' · <a href="{esc(p["receipt"])}" rel="noopener noreferrer" target="_blank">Receipt</a>' if p["receipt"].startswith("https://") and p["status"] == "paid" else ""
-        rows.append(line(day(p["at"], True) + ("<small>Drop-in</small>" if p["kind"] == "drop_in" else ""), state + receipt) + (manage(p) if manage else ""))
+        spond = p["id"].startswith("spond_")
+        what = ", ".join(filter(None, ("Drop-in" if p["kind"] == "drop_in" else f"{local(p['at']):%B} membership" if on_first and not spond else "", "Paid in Spond" if spond else "")))
+        rows.append(line(day(p["at"], True) + (f"<small>{what}</small>" if what else ""), state + receipt) + (manage(p) if manage else ""))
     rest = f'<details><summary>Show {len(rows) - 6} older</summary>{"".join(rows[6:])}</details>' if len(rows) > 6 else ""
     return "".join(rows[:6]) + rest or '<p class="soft">Nothing yet.</p>'
+
+
+def on_first(p):
+    return bool(p["period_end"]) and local(p["period_end"]).day == 1
+
+
+def class_list(classes):
+    """Classes attended, as Spond had them. Newest five first."""
+    rows = [line(day(c["at"], True), esc(c["title"])) for c in classes]
+    rest = f'<details><summary>Show {len(rows) - 5} older</summary>{"".join(rows[5:])}</details>' if len(rows) > 5 else ""
+    return (f'<section class="panel"><div class="head"><h2>Classes</h2><span class="soft">{len(rows)} attended</span></div><div style="margin-top:12px">{"".join(rows[:5])}{rest}</div>'
+            f'<p class="soft sm" style="margin-top:12px">From Spond, up to {day(classes[0]["at"], True)}.</p></section>') if classes else ""
 
 
 RATINGS_LINK = "required maxlength=200 inputmode=url placeholder=hemaratings.com/fighters/details/..."
@@ -232,25 +257,28 @@ def album_grid(albums, cover, manage=None, link=None, show=4):
     return f'<div class="albums">{"".join(map(one, albums[:show]))}</div>{rest}' if albums else ""
 
 
-def account(p, payments, csrf, said, waiting, now, ratings=False, notes=(), albums=()):
+def account(p, payments, csrf, said, waiting, now, ratings=False, notes=(), albums=(), classes=(), invite=None):
     drops = [x for x in payments if x["kind"] == "drop_in" and x["status"] == "paid" and not x["refunded"]]
     status = p["status"]
     member = status in {"active", "past_due", "paused", "ending"}
     end = near(p["period_end"], now) if p["period_end"] else ""
     hello = {"active": f"You're all set. Your next payment is on {end}.", "past_due": "Your last payment needs a quick fix.", "ending": f"You can train until {end}.",
-             "paused": "Your payments are paused.", "ended": "Your membership has ended. We'd love to have you back."}.get(status, f"You've paid for {count(len(drops))} so far.")
+             "paused": "Your payments are paused.", "ended": "Your membership has ended. We'd love to have you back."}.get(status, f"You've paid for {count(len(drops))} so far." if drops else "Your history is here. Set up your membership when you're ready." if invite else "Your account is ready.")
     alert = ""
     if status == "past_due":
         alert = ('<section class="panel alert"><div><h3>Your $60 payment didn\'t go through</h3><p class="soft">This is usually an expired card. You can keep training while you sort it out. Change your card, then try the payment again.</p></div><div class="row">'
                  + button("/account/card", "Change card", csrf, "main") + button("/account/pay-now", "Try payment again", csrf) + "</div></section>")
     face = '<img class="face" src="/account/photo" alt="">' if p["photo"] else ""
-    since = f'Member since {local(p["member_since"]):%B %Y}' if p["member_since"] and status != "ended" else f'Training since {local(p["created"]):%B %Y}'
+    since = f'Member since {local(p["member_since"]):%B %Y}' if p["member_since"] and member else f'Training since {local(p["member_since"] or p["created"]):%B %Y}'
     if member:
         plan = {"active": line("Next payment", end), "past_due": line("Next try", near(p["retry"], now) if p["retry"] else "None scheduled"),
                 "paused": line("Payments restart", near(p["resumes"], now) if p["resumes"] else "When you're back"), "ending": line("Membership ends", end)}[status]
         box = f'<h2>Membership</h2><div>{line("Plan", "$60 a month")}{plan}{line("Pays with", esc(p["card"]) or "Not saved")}</div><div class="row">' + button("/account/card", "Change card", csrf)
         box += button("/account/undo", "Keep my membership", csrf, "main") if status == "ending" else '<a class="btn" href="/account/cancel">Cancel membership</a>'
         box += "</div>"
+    elif invite:
+        box = ""
+        alert = f'<section class="panel gap"><h2>Set up your membership</h2><p>{terms(invite[0], now)}</p><p><a class="btn main" href="{esc(invite[1])}">Continue</a></p><p class="soft sm">This is open until {day(invite[0]["expires"])}.</p></section>'
     else:
         box = "<h2>Your next class</h2>" + (f'<p>Your $20 drop-in is ready to pay. You can do it now or when you arrive.</p><p><a class="btn main" href="{esc(waiting)}">Pay $20</a></p>' if waiting else f'<p>Coming again? Tell us which day and we\'ll send your $20 link.</p><p><a class="btn main" href="mailto:{CONTACT}?subject=Drop-in%20class">Message us</a></p>')
         box += f'<p class="soft">Training often? Membership is $60 a month for every class. <a href="mailto:{CONTACT}?subject=Membership">Ask about membership</a></p>'
@@ -262,7 +290,7 @@ def account(p, payments, csrf, said, waiting, now, ratings=False, notes=(), albu
     return page("Your account", (
         f'<div><h1>Welcome, {esc(p["name"].split()[0])}</h1><p class="soft" style="margin-top:8px">{hello}</p></div>{notice(said)}{alert}{todo}'
         f'<div class="two"><div class="col"><div class="pass"><img class="logo" src="{LOGO}" alt="">{tag(status, "Active member" if status == "active" else None)}<div>{face}<span><strong>{esc(p["name"])}</strong><span class="soft">{since}</span></span></div></div>{rated}{coached}{waiver}</div>'
-        f'<div class="col"><section class="panel gap">{box}</section><section class="panel"><div class="head"><h2>Payments</h2>{f"<span class=soft>{count(len(drops))}, {usd(sum(x["amount"] for x in drops))}</span>" if drops else ""}</div><div style="margin-top:12px">{payment_lines(payments)}</div></section>{photos}</div></div>'
+        f'<div class="col">{f"<section class='panel gap'>{box}</section>" if box else ""}<section class="panel"><div class="head"><h2>Payments</h2>{f"<span class=soft>{count(len(drops))}, {usd(sum(x["amount"] for x in drops))}</span>" if drops else ""}</div><div style="margin-top:12px">{payment_lines(payments, on_first=on_first(p))}</div></section>{class_list(classes)}{photos}</div></div>'
         '<p class="soft sm">Tip: open this page on your phone and choose "Add to Home Screen" to keep it one tap away.</p>'), nav=member_nav(csrf, "Account"), home="/account")
 
 
@@ -355,7 +383,7 @@ def dashboard(people, months, waiting, csrf, said, query, pick, now, mail):
     figs = "".join(f'<div><span class="fig">{a}</span><span class="soft">{b}</span></div>' for a, b in (
         (usd(months[-1]["total"]), "collected so far"), (usd(6000 * len(soon)), f"still due in {this:%B}"), (usd(6000 * len(failed)), "unpaid"),
         (len(active) + len(failed), "continuing members"), (count_of("drop_in"), "drop-in fencers"), (months[-1]["drops"], f"drop-ins, {usd(months[-1]['drops'] * 2000)}")))
-    links = "".join(f'<div class="line"><div><strong>{esc(l["name"])}</strong><br><span class="soft sm">{esc(l["email"])}, sent {day(l["sent"])}, {"$20 drop-in" if l["kind"] == "drop-in" else "membership"}{", first payment " + day(l["first_payment"]) if l["first_payment"] else ""}</span></div>'
+    links = "".join(f'<div class="line"><div><strong>{esc(l["name"])}</strong><br><span class="soft sm">{esc(l["email"])}, sent {day(l["sent"])}, {"$20 drop-in" if l["kind"] == "drop-in" else "membership"}{", first payment " + day(l["first_payment"]) if l["first_payment"] else ", pays on the 1st" if l["on_first"] else ""}</span></div>'
                     f'<div class="row"><a class="btn" href="/club/link/{l["id"]}">Get link</a>{button("/club/link/" + l["id"] + "/resend", "Resend", csrf) if mail else ""}{button("/club/link/" + l["id"] + "/cancel", "Cancel link", csrf)}</div></div>' for l in waiting) or '<p class="soft" style="margin-top:12px">Nobody is waiting on a link.</p>'
     shown = [p for p in people if (pick == "all" or (todos(p) if pick == "todo" else p["status"] == pick)) and query.lower() in p["name"].lower()]
     sizes = {k: len(people) if k == "all" else sum(bool(todos(p)) for p in people) if k == "todo" else count_of(k) for k, _ in FILTERS}
@@ -377,7 +405,7 @@ club_cover = lambda a: f'/club/albums/{a["id"]}/cover'
 def tick_people(people, inside=()):
     """A checkbox for each person. Former members are tucked away unless they're already in."""
     box = lambda p: f'<label class="check"><input type="checkbox" name="p_{p["id"]}" value="1" {"checked" if p["id"] in inside else ""}>{esc(p["name"])}</label>'
-    main = [p for p in people if p["status"] not in {"ended", "none"} or p["id"] in inside]
+    main = [p for p in people if p["status"] != "ended" or p["id"] in inside]
     past = [p for p in people if p not in main]
     return (f'<fieldset><legend>Who was there?</legend><div class="ticks">{"".join(map(box, main)) or "Nobody has joined yet."}</div></fieldset>'
             + (f'<details><summary>Former members</summary><div class="ticks">{"".join(map(box, past))}</div></details>' if past else ""))
@@ -404,7 +432,8 @@ def album(a, inside, people, csrf):
 def new_link(kind, csrf, name="", email="", limits=("", "")):
     if kind == "join":
         title, text = "Invite someone to join", "They get a personal link to the join page. It works once, only for them, and lasts 14 days."
-        extra = field("first_payment", "First payment (leave empty to charge when they join)", kind="date", extra=f'min="{limits[0]}" max="{limits[1]}"') + '<p class="soft sm">Switching from Spond? Pick the day their next Spond payment would have been, and turn off their Spond auto-pay before then.</p>'
+        extra = ('<label>When they pay<select name="pays"><option value="day">New member</option><option value="first">Current member</option></select></label><p class="soft sm">New members pay $60 when they join, then on that day each month. Current members pay $60 for this month now, then on the 1st.</p>'
+                 '<details><summary>Already paid you for now?</summary>' + field("first_payment", "First payment on", kind="date", extra=f'min="{limits[0]}" max="{limits[1]}"') + '<p class="soft sm">Nothing is charged until this day. Then it\'s $60 on that day each month.</p></details>')
     else:
         title, text, extra = "Send a drop-in link", "They pay $20 for one class from their phone. The link works once and lasts 14 days. The first one creates their free account.", ""
     return page(title, f'<h1>{title}</h1><form class="panel gap" method="post" action="/club/new/{kind}"><input type="hidden" name="csrf" value="{esc(csrf)}"><p class="soft">{text}</p>{field("name", "Name", name)}{field("email", "Email", email, "email", "required maxlength=254")}{extra}<button class="main">Create link</button></form>', narrow=True, nav=admin_nav(csrf), home="/club")
@@ -418,7 +447,7 @@ def show_link(link, url, csrf, emailed, nonce):
         script=f'<script nonce="{nonce}">document.getElementById("copy").onclick=async e=>{{const i=document.getElementById("link");i.select();try{{await navigator.clipboard.writeText(i.value);e.target.textContent="Copied"}}catch{{e.target.textContent="Press Ctrl+C to copy"}}}}</script>')
 
 
-def person(p, payments, csrf, said, now, ratings=False, notes=(), albums=(), every_album=()):
+def person(p, payments, csrf, said, now, ratings=False, notes=(), albums=(), every_album=(), classes=()):
     base, status = f'/club/person/{p["id"]}', p["status"]
     drops = sum(x["kind"] == "drop_in" and x["status"] == "paid" and not x["refunded"] for x in payments)
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
@@ -433,8 +462,9 @@ def person(p, payments, csrf, said, now, ratings=False, notes=(), albums=(), eve
         acts += f'<a class="btn main" href="/club/new/join?person={p["id"]}">Invite to membership</a><a class="btn" href="/club/new/drop-in?person={p["id"]}">Send drop-in link</a>'
     pause = f'<details><summary>Pause payments</summary><form class="gap" method="post" action="{base}/pause">{hidden}{field("until", "Restart on", kind="date", extra="required")}<button>Pause</button></form></details>' if status == "active" else ""
     stop = f'<details><summary>Cancel membership</summary><form class="gap" method="post" action="{base}/cancel">{hidden}<p class="soft">{"Their membership ends today, and the unpaid $60 is dropped." if status == "past_due" else "They can train until the month they paid for ends, and won't be charged again."}</p><button>Cancel membership</button></form></details>' if status in {"active", "past_due", "paused"} else ""
+    since = f'<details><summary>Change their start date</summary><form class="gap" method="post" action="{base}/since">{hidden}{field("since", "Member since", f"{local(p["member_since"]):%Y-%m-%d}" if p["member_since"] else "", "date", "required")}<button>Save date</button></form></details>'
     def refund(x):
-        if x["status"] != "paid" or x["refunded"]:
+        if x["status"] != "paid" or x["refunded"] or x["id"].startswith("spond_"):
             return ""
         return f'<details><summary class="sm soft">Refund {usd(x["amount"])}</summary><form class="gap" method="post" action="{base}/refund">{hidden}<input type="hidden" name="payment" value="{esc(x["id"])}"><p class="soft sm">This sends the money back. It doesn\'t cancel the membership.</p><button>Refund {usd(x["amount"])}</button></form></details>'
     face = f'<img class="face" src="{base}/photo" alt="">' if p["photo"] else ""
@@ -455,10 +485,23 @@ def person(p, payments, csrf, said, now, ratings=False, notes=(), albums=(), eve
     contact = ", ".join(filter(None, (esc(p["emergency_name"]), call(p["emergency_phone"])))) or "Not added"
     return page(p["name"], (
         f'<div class="head"><div class="row">{face}<div><h1>{esc(p["name"])}</h1><p style="margin-top:8px">{tag(status)}</p></div></div><div class="row actions">{acts}</div></div>{notice(said)}'
-        f'<div class="two"><div class="col"><section class="panel"><h2>Details</h2><div style="margin-top:12px">{line("Next payment", next_payment(p, now) or "None")}{line("Pays with", esc(p["card"]) or "Not saved")}{line("Drop-ins paid", drops)}{line("Email", f'<a href="mailto:{esc(p["email"])}">{esc(p["email"])}</a>')}{line("Phone", call(p["phone"]) or "Not added")}{line("Emergency contact", contact)}</div>{pause}{stop}</section>'
+        f'<div class="two"><div class="col"><section class="panel"><h2>Details</h2><div style="margin-top:12px">{line("Next payment", next_payment(p, now) or "None")}{line("Pays with", esc(p["card"]) or "Not saved")}{line("Drop-ins paid", drops)}{line("Email", f'<a href="mailto:{esc(p["email"])}">{esc(p["email"])}</a>')}{line("Phone", call(p["phone"]) or "Not added")}{line("Emergency contact", contact)}{line("Member since", day(p["member_since"], True) if p["member_since"] else "Not set")}</div>{since}{pause}{stop}</section>'
         f'<form class="panel gap" method="post" action="{base}/notes">{hidden}<h2>To do and club notes</h2><label class="check"><input type="checkbox" name="waiver" value="1" {"checked" if p["waiver"] else ""}>Waiver done</label><label class="check"><input type="checkbox" name="spond" value="1" {"checked" if p["spond"] else ""}>Added to Spond</label><label>Private notes<textarea name="notes" maxlength="2000">{esc(p["notes"])}</textarea></label><p class="soft sm">Members can\'t see notes.</p><button class="main">Save</button></form></div>'
-        f'<div class="col"><section class="panel"><h2>Payments</h2><div style="margin-top:12px">{payment_lines(payments, manage=refund)}</div></section>'
+        f'<div class="col"><section class="panel"><h2>Payments</h2><div style="margin-top:12px">{payment_lines(payments, manage=refund, on_first=on_first(p))}</div></section>{class_list(classes)}'
         f'{coached}{photos}{rated}<section class="panel"><details><summary>Delete this person\'s details</summary><form class="gap" method="post" action="{base}/delete">{hidden}<p class="soft">This ends any membership right away and erases their profile here. Stripe keeps its payment records.</p><button>Delete permanently</button></form></details></section></div></div>'), nav=admin_nav(csrf), home="/club")
+
+
+def spond(people, waiting, csrf, said, now):
+    """Bring in history, then invite. Both steps can be repeated."""
+    hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    def box(p):
+        sent = waiting.get(p["email"].lower())
+        return f'<label class="check"><input type="checkbox" name="p_{p["id"]}" value="1" {"" if sent else "checked"}><span>{esc(p["name"])}<br><span class="soft sm">{esc(p["email"])}{", invited " + day(sent["sent"]) if sent else ""}</span></span></label>'
+    invite = (f'<form class="panel gap" method="post" action="/club/spond/invite">{hidden}<h2>2. Invite them</h2><p>Each person gets a personal link by email. They pay $60 for {local(now):%B} when they set up, then $60 on the 1st of each month.</p>'
+              f'<fieldset><legend>Who should get an invite?</legend><div class="ticks">{"".join(map(box, people))}</div></fieldset><p class="soft sm">Start with two or three people, then come back for the rest. Inviting someone again replaces their old link.</p><button class="main">Send invites</button></form>') if people else ""
+    return page("Move from Spond", (f'<div><h1>Move from Spond</h1><p class="soft" style="margin-top:8px">Bring in everyone\'s history, then invite them. Nobody is emailed until you choose.</p></div>{notice(said)}'
+        f'<form class="panel gap" method="post" action="/club/spond" enctype="multipart/form-data">{hidden}<h2>1. Bring in history</h2><p class="soft">Use the tidied file made from Spond\'s downloads. Doing this again replaces the Spond history and leaves everything else alone.</p>'
+        f'<label>Tidied file<input type="file" name="file" accept=".json,application/json" required></label><button>Bring in history</button></form>{invite}'), narrow=True, nav=admin_nav(csrf), home="/club")
 
 
 def settings(me, admins, audit, paused, csrf, said, link="", backup=""):
@@ -468,6 +511,7 @@ def settings(me, admins, audit, paused, csrf, said, link="", backup=""):
     return page("Settings", (f'<h1>Settings</h1>{notice(said)}{made}<div class="two"><div class="col"><section class="panel gap"><h2>Admins</h2><div>{"".join(line(esc(a["name"]) + (" (you)" if a["id"] == me else ""), esc(a["email"])) + (button("/club/remove-admin", "Remove " + esc(a["name"]), csrf, admin=a["id"]) if a["id"] != me else "") for a in admins)}</div><p class="soft">Every admin can do everything, including refunds.</p>{button("/club/password", "Change my password", csrf)}'
         f'<details><summary>Add an admin</summary><form class="gap" method="post" action="/club/admins">{hidden}{field("name", "Name")}{field("email", "Email", kind="email", extra="required maxlength=254")}<button class="main">Create setup link</button></form></details></section>'
         f'<section class="panel gap"><h2>New payments</h2><p>{"Invites and drop-in links are <strong>paused</strong>. Current members are still charged." if paused else "Invites and drop-in links are working."}</p>{button("/club/links", "Turn links back on" if paused else "Pause all links", csrf, state="on" if paused else "off")}</section>'
+        f'<section class="panel gap"><h2>Move from Spond</h2><p class="soft">Bring in past classes, payments and start dates, then invite everyone.</p><p><a class="btn" href="/club/spond">Open</a></p></section>'
         f'<section class="panel gap"><h2>Email</h2><p class="soft">Sends a short message to you, to check that the club\'s email works.</p>{button("/club/test-email", "Send a test email", csrf)}</section>'
         f'<section class="panel gap"><h2>Backup</h2><p class="soft">The server keeps 14 daily copies. {backup}</p><p class="soft">You can also download one. It opens only with the passphrase you choose, and we can\'t recover that for you.</p><details><summary>Download an encrypted backup</summary><form class="gap" method="post" action="/club/backup">{hidden}<button>Download</button></form></details></section>'
         f'<section class="panel gap"><h2>Emergency</h2><p class="soft">Signs out every member and admin, and pauses all links. Use this if you think someone got in.</p><form class="gap" method="post" action="/club/lockdown">{hidden}<button>Sign everyone out</button></form></section></div>'

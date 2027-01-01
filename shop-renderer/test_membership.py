@@ -20,7 +20,7 @@ import stripe
 from checkout import CheckoutError
 from membership import WEBHOOK, Membership, PrivateLog
 from membership_admin import main as admin_command
-from membership_billing import live_problems
+from membership_billing import live_problems, month_start
 from membership_fake import FakeStripe
 import membership_albums as google
 import membership_ratings as hema
@@ -141,6 +141,102 @@ class MembershipTests(unittest.TestCase):
         data = next(iter(self.fake.db["sessions"].values()))["subscription_data"]
         self.assertEqual((data["billing_cycle_anchor"], data["proration_behavior"]), (first, "none"))
         self.assertEqual((p["period_end"], self.store.payments(p["id"])), (first, []))
+
+    # Moving from Spond
+    def test_this_month_now_then_the_first(self):
+        link = self.store.new_link("join", "Example Fencer", "fencer@example.com", on_first=True)
+        b = Browser(self.app); b(self.app.link_url(link))
+        self.assertIn("$60 today</strong> for January, then $60 on the 1st of each month, starting February 1", b.html)
+        self.assertEqual(b(self.app.link_url(link), {"name": "Example Fencer"}), 303, b.html)
+        sid = b.to.rsplit("/", 1)[1]
+        self.assertIn("starting February 1", self.fake.db["sessions"][sid]["custom_text"]["submit"]["message"])
+        self.assertEqual(self.fake.db["subs"], {})  # Nothing starts until January is paid.
+        b("/done?session=" + sid); self.assertEqual(self.fake.db["subs"], {})
+        self.fake.complete(sid)
+        for _ in range(3):  # The webhook and the page can both finish it.
+            person, _link = self.app.billing.finish(sid)
+        self.assertEqual(b("/done?session=" + sid), 303); b(b.to)
+        self.assertEqual(len(self.fake.db["subs"]), 1)
+        self.assertEqual((person["status"], person["period_end"], person["member_since"]), ("active", at(2027, 2, 1, 5), at(2027, 1, 1, 5)))
+        self.assertEqual([p["amount"] for p in self.store.payments(person["id"])], [6000])
+        for text in ("Your next payment is on February 1", "January membership", "Member since January 2027"):
+            self.assertIn(text, b.html)
+        self.assertIn("Your next payment is $60 on February 1.", self.sent[-2][2] + self.sent[-1][2])
+        self.now = at(2027, 2, 1, 6); self.fake.renew(person["subscription"]); self.app.refresh(person["id"])
+        self.assertEqual((self.store.person(person["id"])["period_end"], len(self.store.payments(person["id"]))), (at(2027, 3, 1, 5), 2))
+
+    def test_first_of_month_edge_cases(self):
+        self.assertEqual([month_start(at(2027, 1, 1, 4, 59)), month_start(at(2027, 1, 1, 5)), month_start(at(2027, 12, 31), 1)], [at(2026, 12, 1, 5), at(2027, 1, 1, 5), at(2028, 1, 1, 5)])
+        # Paid for January seconds before February: February is charged when it starts, and only once.
+        self.now = at(2027, 2, 1, 4, 50)
+        link, b = self.store.new_link("join", "Example Fencer", "fencer@example.com", on_first=True), Browser(self.app)
+        b(self.app.link_url(link), {"name": "Example Fencer"})
+        sid = b.to.rsplit("/", 1)[1]; self.fake.complete(sid)
+        self.now = at(2027, 2, 1, 5, 1)
+        person = self.app.billing.finish(sid)[0]; self.app.billing.finish(sid)
+        self.assertEqual((len(self.fake.db["subs"]), len(self.store.payments(person["id"])), person["period_end"]), (1, 2, at(2027, 3, 1, 5, 1)))
+
+    def test_trouble_starting_the_membership_is_retried_without_paying_twice(self):
+        link, b = self.store.new_link("join", "Example Fencer", "fencer@example.com", on_first=True), Browser(self.app)
+        b(self.app.link_url(link), {"name": "Example Fencer"})
+        sid = b.to.rsplit("/", 1)[1]; self.fake.complete(sid)
+        with patch.object(self.fake.v1.subscriptions, "create", side_effect=stripe.APIConnectionError("down")):
+            self.assertEqual(b("/done?session=" + sid), 503)
+        self.assertEqual(b(self.app.link_url(link), {"name": "Example Fencer"}), 409)  # Already paid, so no second payment page.
+        self.assertEqual(b("/done?session=" + sid), 303)
+        self.assertEqual((len(self.fake.db["subs"]), len(self.fake.db["charges"])), (1, 1))
+
+    HISTORY = {"people": [
+        {"name": "Example Fencer", "email": "Fencer@example.com", "phone": "704 555 0100", "classes": [["2025-03-02", "Sunday class"], ["2026-12-27", "<b>Sunday</b>"]], "payments": [["2025-03-05", 6000, "membership"], ["2025-02-20", 2000, "drop_in"]]},
+        {"name": "Other Fencer", "email": "other@example.com", "since": "2024-06-01"}]}
+
+    def bring(self, b, data, **headers):
+        token = re.search(r'name="csrf" value="([^"]+)"', b.html)
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+        body = (f'--x\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n{token[1] if token else ""}\r\n--x\r\nContent-Disposition: form-data; name="file"; filename="a.json"\r\n\r\n').encode() + raw + b"\r\n--x--\r\n"
+        return b("/club/spond", raw=body, kind="multipart/form-data; boundary=x", **headers)
+
+    def test_spond_history(self):
+        a = self.admin(); a("/club/spond")
+        self.assertEqual(self.bring(a, self.HISTORY), 200, a.html); self.assertIn("2 people, 2 classes and 2 payments", a.html)
+        self.assertEqual(self.bring(a, self.HISTORY), 200)  # Repeating it changes nothing.
+        p = self.store.person_by("email", "fencer@example.com")
+        self.assertEqual((len(self.store.classes(p["id"])), len(self.store.payments(p["id"])), p["status"], p["spond"]), (2, 2, "none", 1))
+        before = [s for s in self.sent if s[0] == "fencer@example.com"]; self.assertEqual(before, [])
+        other = self.store.person_by("email", "other@example.com")
+        a("/club/spond"); self.assertEqual(a.post("/club/spond/invite", **{"p_" + p["id"]: "1"}), 303, a.html)
+        mail = [s for s in self.sent if s[1] == "[TEST] Set up your Steel Crown membership"]
+        self.assertEqual([m[0] for m in mail], ["fencer@example.com"]); self.assertIn("$60 for January now", mail[0][2])
+        # They can look around first, then pay.
+        b = Browser(self.app); self.back(b, p); b("/account")
+        for text in ("Set up your membership", "$60 today", "2 attended", "&lt;b&gt;Sunday&lt;/b&gt;", "Paid in Spond", "Training since February 2025"):
+            self.assertIn(text, b.html)
+        b(re.search(r'href="([^"]+/join/[^"]+)"', b.html)[1]); b.post(self.app.link_url(self.store.waiting()[0]), name="Example Fencer")
+        sid = b.to.rsplit("/", 1)[1]; self.fake.complete(sid); b("/done?session=" + sid); b(b.to)
+        for text in ("Member since February 2025", "January membership", "2 attended", "Active member"):
+            self.assertIn(text, b.html)
+        p = self.store.person(p["id"]); self.app.refresh(p["id"])
+        self.assertEqual(self.store.person(p["id"])["member_since"], at(2025, 2, 20, 17))
+        # Spond money can't be refunded here, and the history survives a second import.
+        spond = next(x for x in self.store.payments(p["id"]) if x["id"].startswith("spond_"))
+        a("/club/person/" + p["id"]); self.assertEqual(a.html.count("<button>Refund"), 1)
+        with self.assertRaises(CheckoutError): self.app.billing.refund(p, spond["id"])
+        a("/club/spond"); self.assertNotIn("p_" + p["id"], a.html); self.assertIn("p_" + other["id"], a.html)
+        self.bring(a, self.HISTORY); self.assertEqual((len(self.store.payments(p["id"])), self.store.person(p["id"])["status"]), (3, "active"))
+        a("/club/person/" + other["id"]); self.assertEqual(a.post(f"/club/person/{other['id']}/since", since="2024-05-04"), 303)
+        self.assertEqual(self.store.person(other["id"])["member_since"], at(2024, 5, 4, 16))
+        a("/club/person/" + other["id"]); self.assertEqual(a.post(f"/club/person/{other['id']}/since", since="2031-01-01"), 400)
+
+    def test_bad_or_strange_spond_files_save_nothing(self):
+        a = self.admin(); good = self.HISTORY["people"][0]
+        for bad in (b"no", b"[]", {"people": []}, {"people": [good, good]}, {"people": [good, {"name": "X", "email": "nope"}]}, {"people": [{**good, "payments": [["2025-01-01", -5, "membership"]]}]},
+                    {"people": [{**good, "classes": [["2040-01-01", "Later"]]}]}, {"people": [{**good, "classes": [["2025-01-01"]]}]}):
+            a("/club/spond"); self.assertEqual(self.bring(a, bad), 400, bad)
+        self.assertEqual(self.store.rows("SELECT * FROM people"), [])
+        member, _ = self.buy()
+        for b in (Browser(self.app), member):
+            self.assertEqual(self.bring(b, self.HISTORY), 403)
+        self.assertIsNone(self.store.person_by("email", "other@example.com"))
 
     def test_links_are_personal_single_use_and_expire(self):
         url, b = self.invite(), Browser(self.app)

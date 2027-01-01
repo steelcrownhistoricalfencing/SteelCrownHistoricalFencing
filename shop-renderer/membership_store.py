@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS album_people(album TEXT NOT NULL REFERENCES albums(id
   person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE, PRIMARY KEY(album, person));
 CREATE TABLE IF NOT EXISTS links(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
   first_payment INTEGER, sent INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
-  customer TEXT, checkout TEXT, person TEXT);
+  customer TEXT, checkout TEXT, person TEXT, on_first INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS classes(id TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE, at INTEGER NOT NULL, title TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, subject TEXT NOT NULL, data TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, role TEXT NOT NULL, subject TEXT NOT NULL, csrf TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS admins(id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -74,10 +75,10 @@ class Store:
             db.executescript(SCHEMA)
             for old in {row["name"] for row in db.execute("PRAGMA table_info(admins)")} & {"totp", "last_step"}:
                 db.execute(f"ALTER TABLE admins DROP COLUMN {old}")  # Phone-app codes, replaced by emailed ones.
-            have = {row["name"] for row in db.execute("PRAGMA table_info(people)")}
-            for new in ("hema_id INTEGER", "hema TEXT NOT NULL DEFAULT ''"):  # A linked HEMA Ratings page and its last reading.
-                if new.split()[0] not in have:
-                    db.execute(f"ALTER TABLE people ADD COLUMN {new}")
+            # A linked HEMA Ratings page and its last reading, then whether an invite pays for this month now and the rest on the 1st.
+            for table, new in (("people", "hema_id INTEGER"), ("people", "hema TEXT NOT NULL DEFAULT ''"), ("links", "on_first INTEGER NOT NULL DEFAULT 0")):
+                if new.split()[0] not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {new}")
         with contextlib.suppress(OSError):
             os.chmod(self.path, 0o600)
         self.secret = self.setting("secret") or self.setting("secret", secrets.token_hex(32))
@@ -145,6 +146,26 @@ class Store:
                 db.execute("INSERT OR REPLACE INTO payments VALUES (?,?,?,?,?,?,?,?)",
                            (p["id"], pid, p["kind"], p["amount"], p["refunded"], p["status"], p["at"], p["receipt"]))
 
+    def classes(self, pid):
+        return self.rows("SELECT * FROM classes WHERE person=? ORDER BY at DESC, title", pid)
+
+    def bring_in(self, people):
+        """Adds people with their Spond history. Repeating it replaces what Spond gave before and never touches Stripe's records."""
+        with self.tx() as db:
+            for p in people:
+                old = db.execute("SELECT * FROM people WHERE email=?", (p["email"],)).fetchone()
+                pid = old["id"] if old else secrets.token_hex(8)
+                if old:
+                    db.execute("UPDATE people SET spond=1, phone=CASE phone WHEN '' THEN ? ELSE phone END WHERE id=?", (p["phone"], pid))
+                else:
+                    db.execute("INSERT INTO people(id,name,email,phone,spond,created) VALUES (?,?,?,?,1,?)", (pid, p["name"], p["email"], p["phone"], self.now()))
+                if p["since"] and not (old and old["member_since"] and old["member_since"] <= p["since"]):
+                    db.execute("UPDATE people SET member_since=? WHERE id=?", (p["since"], pid))
+                db.execute("DELETE FROM classes WHERE person=?", (pid,))
+                db.execute("DELETE FROM payments WHERE person=? AND id LIKE 'spond!_%' ESCAPE '!'", (pid,))
+                db.executemany("INSERT INTO classes VALUES (?,?,?,?)", [(secrets.token_hex(8), pid, at, title) for at, title in p["classes"]])
+                db.executemany("INSERT INTO payments VALUES (?,?,?,?,0,'paid',?,'')", [("spond_" + secrets.token_hex(8), pid, kind, amount, at) for at, amount, kind in p["payments"]])
+
     def change_email(self, person, email):
         """Their unused invites follow, so one sent to the old address still reaches this account. Older sign-in and email-change links stop working."""
         with self.tx() as db:
@@ -202,12 +223,12 @@ class Store:
         return found and found["cover"]
 
     # Personal links ----------------------------------------------------
-    def new_link(self, kind, name, email, first_payment=None):
+    def new_link(self, kind, name, email, first_payment=None, on_first=False):
         lid = secrets.token_urlsafe(12)
         with self.tx() as db:
             db.execute("UPDATE links SET state='replaced' WHERE kind=? AND email=? AND state='open'", (kind, email))
-            db.execute("INSERT INTO links(id,kind,name,email,first_payment,sent,expires) VALUES (?,?,?,?,?,?,?)",
-                       (lid, kind, name, email, first_payment, self.now(), self.now() + LINK_SECONDS))
+            db.execute("INSERT INTO links(id,kind,name,email,first_payment,sent,expires,on_first) VALUES (?,?,?,?,?,?,?,?)",
+                       (lid, kind, name, email, first_payment, self.now(), self.now() + LINK_SECONDS, int(on_first)))
         return self.link(lid)
 
     def link(self, lid):

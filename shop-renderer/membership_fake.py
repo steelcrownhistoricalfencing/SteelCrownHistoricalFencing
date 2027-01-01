@@ -33,7 +33,7 @@ class FakeStripe:
             prices=table(list=lambda f: self.listed("prices"), create=self.price),
             customers=table(create=lambda f, o=None: self.add("customers", "cus", card="4242", **f), update=lambda i, f: self.edit("customers", i, f)),
             checkout=NS(sessions=table(create=self.session, retrieve=lambda i: self.get("sessions", i), expire=lambda i: self.edit("sessions", i, {"status": "expired"}))),
-            subscriptions=table(list=self.subs, update=self.change, cancel=lambda i, f=None: self.edit("subs", i, {"status": "canceled"})),
+            subscriptions=table(list=self.subs, create=self.start, update=self.change, cancel=lambda i, f=None: self.edit("subs", i, {"status": "canceled"})),
             charges=table(list=lambda f: self.listed("charges", customer=f["customer"])),
             invoices=table(list=lambda f: self.listed("invoices", subscription=f["subscription"], status=f["status"]), pay=self.pay_invoice, void_invoice=self.void),
             refunds=table(create=self.refund),
@@ -73,9 +73,9 @@ class FakeStripe:
         self.save()
         return self.get("sessions", sid)
 
-    def charge(self, customer, amount, metadata, ok=True, at=None):
+    def charge(self, customer, amount, metadata, ok=True, at=None, intent=None):
         card = self.db["customers"][customer]["card"]
-        return self.add("charges", "ch", customer=customer, amount=amount, amount_refunded=0, status="succeeded" if ok else "failed", metadata=metadata,
+        return self.add("charges", "ch", customer=customer, amount=amount, amount_refunded=0, status="succeeded" if ok else "failed", metadata=metadata, payment_intent=intent, payment_method="pm_card",
                         receipt_url="https://pay.stripe.com/receipts/example", payment_method_details={"type": "card", "card": {"brand": "visa", "last4": card}}, **({"created": int(at)} if at else {}))
 
     def complete(self, sid, card="4242"):
@@ -85,11 +85,11 @@ class FakeStripe:
             return s
         self.db["customers"][s["customer"]]["card"] = card
         if s["mode"] == "payment":
-            self.charge(s["customer"], 2000, s["payment_intent_data"]["metadata"])
+            self.charge(s["customer"], s["line_items"][0].get("price_data", {}).get("unit_amount", 2000), s["payment_intent_data"]["metadata"], intent="pi_" + sid)
         else:
             data = s["subscription_data"]
             self.subscribe(s["customer"], data["metadata"], data.get("billing_cycle_anchor"))
-        return self.edit("sessions", sid, {"status": "complete"})
+        return self.edit("sessions", sid, {"status": "complete", "payment_intent": "pi_" + sid})
 
     def subscribe(self, customer, metadata, anchor=None, created=None):
         now = int(created or self.clock())
@@ -99,6 +99,10 @@ class FakeStripe:
         if not anchor:
             self.charge(customer, 6000, {}, at=now)
         return sub["id"]
+
+    def start(self, f, options=None):
+        sub = self.subscribe(f["customer"], f["metadata"], f.get("billing_cycle_anchor"))
+        return self.edit("subs", sub, {"start_date": f["backdate_start_date"]} if "backdate_start_date" in f else {})
 
     def renew(self, sub, ok=True, at=None):
         """The next monthly charge."""
