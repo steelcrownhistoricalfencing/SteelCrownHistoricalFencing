@@ -25,7 +25,7 @@ RETRY = 600
 
 def gmail(user, password, message):
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as server:
-        server.login(user, password)
+        server.login(user, "".join(password.split()))  # Google shows app passwords with spaces, which may be copied too.
         server.send_message(message)
 
 

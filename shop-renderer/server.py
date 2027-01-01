@@ -26,6 +26,7 @@ from production_runtime import ProductionRuntime
 from named_jacket import ROUTE as PRINT_ROUTE
 from jacket_draft import JacketDraft, PATH as JACKET_DRAFT_PATH
 from storefront import ORIGIN as SHOP_ORIGIN, SHOP
+from membership import Membership
 from public_shop import CATALOG_PATH, CHECKOUT_PATH, STATUS_PATH, PublicShop
 
 LOG = logging.getLogger("gunicorn.error")
@@ -518,7 +519,7 @@ class Renderer:
             job = self.jobs.get(key, {})
             return (job.get("status") == "completed" and job.get("design") == (size,name))
 
-def application_factory(renderer=None, checkout=None, shipping=None, owner=None, production=None):
+def application_factory(renderer=None, checkout=None, shipping=None, owner=None, production=None, membership=None):
     renderer = renderer or Renderer()
     checkout = checkout or Checkout(renderer)
     shipping = shipping or ShippingQuotes(renderer)
@@ -527,6 +528,7 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
     renderer.panels = lambda: production.catalog.art.shared_urls() if production.catalog.art else None
     jacket_draft = JacketDraft(owner, production)
     shop = PublicShop(production, photos=getattr(renderer,"preview_photo",None))
+    membership = membership or Membership()
     def preview(job):
         """Lets the customer order a name once its preview has been shown."""
         design = renderer.preview_design(job["id"]) if job["status"] == "completed" and job["personalized"] else None
@@ -547,6 +549,8 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
                     ("Cache-Control","no-store"),("Referrer-Policy","no-referrer"),("Content-Length","0")])
                 return [b""]
             return shop.handle(environ,start_response)
+        if membership.handles(path):
+            return membership.handle(environ, start_response)
         if path == JACKET_DRAFT_PATH:
             return jacket_draft.handle(environ, start_response)
         if path in {OWNER_PATH, ARTWORK_PATH, FRONT_ARTWORK_PATH, LIVE_READINESS_PATH}:
@@ -654,4 +658,5 @@ def application_factory(renderer=None, checkout=None, shipping=None, owner=None,
             return send(400,{"error":"Invalid request or incomplete jacket configuration."})
     return application
 
-app = application_factory(production=LIVE_RUNTIME)
+MEMBERSHIP = Membership()
+app = application_factory(production=LIVE_RUNTIME, membership=MEMBERSHIP)
