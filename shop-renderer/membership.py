@@ -58,6 +58,17 @@ RETURN = re.compile(r"/club/(person/[0-9a-f]{16}|albums|settings)")
 PHOTOS = threading.Lock()
 
 
+class PrivateLog(logging.Filter):
+    """Keeps personal links, sign-in links and queries out of the web server's request log."""
+    SECRET = re.compile(r"(/(?:join|drop-in|account/sign-in|account/email|club/setup)/|\?)[^\s\"]+")
+
+    def filter(self, record):
+        if isinstance(record.args, dict):
+            record.args.update({k: self.SECRET.sub(r"\1[private]", v) for k, v in record.args.items() if isinstance(v, str) and k in {"r", "U", "f"}})
+            record.args.update({"q": "[private]"} if record.args.get("q") else {})
+        return True
+
+
 class Membership:
     def __init__(self, env=None, *, client=None, send=gmail, clock=time.time, background=True, extra_form_hosts="", ratings=hema.fetch, albums=google.fetch):
         self.env, self.send, self.clock = os.environ if env is None else env, send, clock

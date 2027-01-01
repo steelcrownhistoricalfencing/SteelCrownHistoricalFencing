@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 from pathlib import Path
 import re
 import tempfile
@@ -17,7 +18,7 @@ from PIL import Image
 import stripe
 
 from checkout import CheckoutError
-from membership import WEBHOOK, Membership
+from membership import WEBHOOK, Membership, PrivateLog
 from membership_admin import main as admin_command
 from membership_billing import live_problems
 from membership_fake import FakeStripe
@@ -271,6 +272,16 @@ class MembershipTests(unittest.TestCase):
             return b("/club/sign-in", {"email": "admin@example.com", "password": password}, headers={"HTTP_CF_CONNECTING_IP": ip})
         self.assertEqual([admin(f"2001:db8:0:1::{i}") for i in range(9)], [403] * 8 + [429], "one home network counts once")
         self.assertEqual(admin("203.0.113.9", "correct horse battery"), 200)
+
+    def test_private_links_stay_out_of_the_request_log(self):
+        log = logging.Logger("requests"); log.addFilter(PrivateLog())
+        for path in ("/join/TOKEN", "/drop-in/TOKEN", "/account/sign-in/TOKEN", "/account/email/TOKEN", "/club/setup/TOKEN", "/done?session=TOKEN", "/shop/order?order=TOKEN"):
+            with self.assertLogs(log) as seen:
+                log.info('"%(r)s" %(s)s "%(f)s" %(q)s', {"r": f"GET {path} HTTP/1.1", "s": 200, "f": "https://shop.example" + path, "q": path.partition("?")[2]})
+            self.assertNotIn("TOKEN", seen.output[0]); self.assertIn("HTTP/1.1", seen.output[0])
+        with self.assertLogs(log) as seen:
+            log.info("%(r)s", {"r": "GET /account/sign-in HTTP/1.1"})
+        self.assertIn("GET /account/sign-in HTTP/1.1", seen.output[0])
 
     def test_photos_from_strangers_are_refused_unread(self):
         class Never(io.BytesIO):
