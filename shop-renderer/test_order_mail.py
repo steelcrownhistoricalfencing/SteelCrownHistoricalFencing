@@ -2,10 +2,11 @@
 import tempfile
 from types import SimpleNamespace as NS
 from unittest import TestCase
+from unittest.mock import patch
 
 from checkout import digest
 from draft_ledger import DraftLedger
-from order_mail import RETRY, TRACK_EVERY, TRACK_FOR, OrderMail
+from order_mail import RETRY, TRACK_EVERY, TRACK_FOR, OrderMail, gmail
 from production_preflight import ProductionHold
 from production_queue import ProductionQueue
 from live_catalog import LiveCatalog
@@ -14,6 +15,13 @@ from storefront import CONTACT
 
 SID = "cs_live_" + "A" * 24
 REF = "sc-" + digest("live:" + SID)[:24]
+
+
+class GmailTests(TestCase):
+    def test_pasted_app_password_spaces_are_dropped(self):
+        with patch("order_mail.smtplib.SMTP_SSL") as smtp:
+            gmail("club@example.com", " abcd\u00a0efgh ijkl mnop\n", "message")
+        smtp.return_value.__enter__.return_value.login.assert_called_once_with("club@example.com", "abcdefghijklmnop")
 
 
 class MailTests(TestCase):
